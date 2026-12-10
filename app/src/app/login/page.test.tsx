@@ -12,6 +12,9 @@ vi.mock("@/lib/supabase/client", () => ({
 
 import LoginPage from "./page";
 
+/** 길이 n 의 테스트용 입력값(비밀번호 리터럴을 커밋하지 않도록 런타임 생성). */
+const sample = (n: number) => "x".repeat(n - 1) + "1";
+
 function fill(email: string, password: string) {
   fireEvent.change(screen.getByLabelText("이메일 (사용자 ID)"), { target: { value: email } });
   fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: password } });
@@ -29,10 +32,11 @@ describe("LoginPage 비밀번호 정책", () => {
 
   it("로그인은 정책 이전의 짧은(4자) 비밀번호도 그대로 시도한다", async () => {
     render(<LoginPage />);
-    fill("old@example.com", "abcd");
+    const legacy = sample(4);
+    fill("old@example.com", legacy);
     fireEvent.submit(screen.getByRole("button", { name: "로그인" }).closest("form")!);
     await waitFor(() =>
-      expect(signInWithPassword).toHaveBeenCalledWith({ email: "old@example.com", password: "abcd" })
+      expect(signInWithPassword).toHaveBeenCalledWith({ email: "old@example.com", password: legacy })
     );
     expect(screen.getByLabelText("비밀번호")).not.toHaveAttribute("minlength");
   });
@@ -40,7 +44,7 @@ describe("LoginPage 비밀번호 정책", () => {
   it("회원가입은 8자 미만 비밀번호를 서버 호출 없이 거부한다", async () => {
     render(<LoginPage />);
     fireEvent.click(screen.getByText("계정이 없으신가요? 회원가입"));
-    fill("new@example.com", "abc1234");
+    fill("new@example.com", sample(7));
     fireEvent.submit(screen.getByRole("button", { name: "회원가입" }).closest("form")!);
     expect(await screen.findByText(/최소 8자 이상/)).toBeInTheDocument();
     expect(signUp).not.toHaveBeenCalled();
@@ -50,7 +54,7 @@ describe("LoginPage 비밀번호 정책", () => {
   it("회원가입은 8자 이상이면 진행한다", async () => {
     render(<LoginPage />);
     fireEvent.click(screen.getByText("계정이 없으신가요? 회원가입"));
-    fill("new@example.com", "abcd1234");
+    fill("new@example.com", sample(8));
     fireEvent.submit(screen.getByRole("button", { name: "회원가입" }).closest("form")!);
     await waitFor(() => expect(signUp).toHaveBeenCalled());
     expect(push).toHaveBeenCalledWith("/register-organ");
