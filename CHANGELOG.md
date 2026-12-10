@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Security
 - **선관위 서식 생성 API 인증**: `/api/hwpx/generate`가 로그인 사용자와 소속 기관을 확인한다. 비로그인 요청은 401, 소속되지 않은 기관은 403으로 거부해 누구나 임의 값으로 공식 서식을 만들 수 있던 문제를 막았다.
 - **가입 비밀번호 최소 8자**: 회원가입 시 비밀번호를 8자 이상(최대 72바이트, 같은 문자 반복 금지)으로 요구한다. 기존 사용자의 로그인에는 적용하지 않아 짧은 비밀번호로 가입한 계정도 그대로 로그인할 수 있다.
-- **의존성 critical 해소**: `next`·`eslint-config-next` 16.2.1 → 16.4.5(원격 코드 실행·서비스 거부 등), 하위 의존성 `cross-spawn` 7.1.2·`proxy-addr` 2.0.8. `npm audit` critical 3 → 0.
+- **의존성 critical 해소**: `next` 16.2.1 → 16.4.5(원격 코드 실행·서비스 거부 등), 하위 의존성 `cross-spawn` 7.1.2·`proxy-addr` 2.0.8. `npm audit` critical 3 → 0.
 
 ### Added
 - `NEXT_PUBLIC_SIGNUP_DISABLED=true`로 로그인 화면의 회원가입 토글을 숨길 수 있다(실제 가입 차단은 Supabase 설정).
