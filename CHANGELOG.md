@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.33.2.0] - 2026-12-10
+
+Dependabot 보안 경고 해소 — 의존성 업데이트로 `npm audit` 0건.
+
+### Security
+- 직접 의존성: `pdfjs-dist` 6.0.227 → 6.5.438, `fast-xml-parser` 5.5.9 → 5.12.1, `shadcn` 4.1.0 → 4.24.1(하위 `@modelcontextprotocol/sdk`·`hono` 제거), `vitest` 4.1.2 → 4.1.12, `happy-dom` 20.8.9 → 21.0.4(테스트 전용, 메이저).
+- `xlsx` 0.18.5 → 0.20.3: npm 레지스트리에는 패치 버전이 없어 SheetJS 공식 CDN tarball로 교체(개발 스크립트 `scripts/compare-excel.mjs`만 사용).
+- 하위 의존성: lockfile 재생성으로 `brace-expansion`·`fast-uri`·`js-yaml`·`ws`·`zod`·`vite` 등 패치 버전 반영. `exceljs` 하위 `unzipper` 0.12.5·`uuid` 11.1.1, `archiver-utils` 하위 `glob` 14는 `overrides`로 고정.
+
+### Changed
+- `next.config.ts`에 `turbopack.resolveAlias`로 `@aws-sdk/client-s3`를 빈 모듈로 대체(`unzipper` 0.12의 미사용 선택 require가 번들 해석에서 빌드를 깨뜨림).
+- `eslint-plugin-react-hooks`를 7.0.1로 고정(7.1의 새 규칙이 기존 코드에 lint 오류를 내므로 별도 작업으로 분리).
+
 ## [0.33.1.0] - 2026-12-10
 
 공개 보안 구멍 정리 — 서식 생성 API 인증, 가입 비밀번호 정책, 의존성 critical 패치.
