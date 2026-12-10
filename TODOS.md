@@ -8,6 +8,7 @@
 - **Context:** `app/src/app/api/hwpx/generate/route.ts`. Same class as the acc-book item above; lower severity (no data exposure).
 - **Reference pattern:** `/api/hwpx/income-ledger` already implements the guard (`createSupabaseServer()` → `auth.getUser()` 401 → `user_organ` 403).
 - **Added:** 2026-06-11 (adversarial review of feat/burden-cost-claim-hwpx)
+- **Completed:** 2026-12-10 (v0.33.1.0) — `requireOrgMembership` 가드 적용(비로그인 401·비소속 403), 클라이언트 `buildPayload`가 일반 서식에도 `orgId` 전송. 회귀: `api/hwpx/generate/route.test.ts`.
 
 ## P2 - Architecture
 
@@ -130,7 +131,7 @@
 - **What:** service_role(RLS 우회) API 라우트에 `createSupabaseServer()` → `auth.getUser()`(401) → `user_organ` 소속검증(403) 표준 가드를 적용. 공통 헬퍼 `lib/api/require-org-membership.ts`(`requireOrgMembership`)로 추출.
 - **적용 라우트(9):** `acc-book`(GET/POST 전 액션 + delete를 검증 org로 스코프), `customers`(GET orgId 필수화 + search-only/전체반환 PII 유출 분기 제거, POST는 cust_id→org 역조회 가드, 공유 익명 org_id NULL 수정/삭제 거부), `excel/export`, `system/export-sqlite`(자격증명 노출 차단), `system/import-sqlite`(overwrite 데이터파괴 차단), `system/recompute-settlement`, `reimbursement/claim-form/aggregate`, `evidence-file`(GET/POST/DELETE), `system/workflow-status`(존재확인→소속검증 교체).
 - **테스트:** `require-org-membership.test.ts`(12), `acc-book/route.authz.test.ts`(10), `evidence-file/route.test.ts` 인가 케이스(4) 추가. 전체 926 통과·빌드 성공.
-- **남은 것:** `/api/hwpx/generate`(아래 P1 — org 데이터 접근 없음, 로그인 게이트만 필요) · `/api/address/search`(EPOST 키, 로그인 게이트). 미들웨어 `/api` 공개 정책은 유지(라우트별 자체 가드 방식).
+- **남은 것:** ~~`/api/hwpx/generate`~~(v0.33.1.0 완료) · `/api/address/search`(EPOST 키, 로그인 게이트). 미들웨어 `/api` 공개 정책은 유지(라우트별 자체 가드 방식).
 - **Completed:** 2026-07-03 (program-wide-review Phase B, branch fix/api-org-membership-guard)
 
 ### Set up test framework (vitest + testing-library)

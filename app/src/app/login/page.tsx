@@ -8,10 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  MIN_PASSWORD_LENGTH,
+  isSignupEnabled,
+  validateNewPassword,
+} from "@/lib/auth/password-policy";
 
 export default function LoginPage() {
   const router = useRouter();
   const setUser = useAuth((s) => s.setUser);
+  const signupEnabled = isSignupEnabled(process.env.NEXT_PUBLIC_SIGNUP_DISABLED);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -22,6 +28,16 @@ export default function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+
+    // 신규 비밀번호 정책은 가입에만 적용 — 기존 사용자의 로그인은 막지 않는다.
+    if (mode === "signup") {
+      const policyError = validateNewPassword(password);
+      if (policyError) {
+        setError(policyError);
+        return;
+      }
+    }
+
     setLoading(true);
 
     const supabase = createSupabaseBrowser();
@@ -83,11 +99,12 @@ export default function LoginPage() {
               <Input
                 id="password"
                 type="password"
-                placeholder="최소 4자 이상"
+                placeholder={mode === "signup" ? `최소 ${MIN_PASSWORD_LENGTH}자 이상` : ""}
+                autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                minLength={4}
+                minLength={mode === "signup" ? MIN_PASSWORD_LENGTH : undefined}
               />
             </div>
             {error && (
@@ -103,17 +120,19 @@ export default function LoginPage() {
                   : "회원가입"}
             </Button>
           </form>
-          <div className="mt-4 text-center">
-            <button
-              type="button"
-              className="text-sm text-blue-600 hover:underline"
-              onClick={() => setMode(mode === "login" ? "signup" : "login")}
-            >
-              {mode === "login"
-                ? "계정이 없으신가요? 회원가입"
-                : "이미 계정이 있으신가요? 로그인"}
-            </button>
-          </div>
+          {signupEnabled && (
+            <div className="mt-4 text-center">
+              <button
+                type="button"
+                className="text-sm text-blue-600 hover:underline"
+                onClick={() => setMode(mode === "login" ? "signup" : "login")}
+              >
+                {mode === "login"
+                  ? "계정이 없으신가요? 회원가입"
+                  : "이미 계정이 있으신가요? 로그인"}
+              </button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

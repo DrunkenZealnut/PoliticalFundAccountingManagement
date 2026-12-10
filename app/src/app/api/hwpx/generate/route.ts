@@ -2,19 +2,40 @@
  * POST /api/hwpx/generate
  * 사전 제작 HWPX 템플릿의 {{토큰}}을 입력값으로 치환한 .hwpx 를 반환한다.
  *
- * Request:  { formId: string, values: Record<string,string> }
+ * Request:  { orgId: number, formId: string, values: Record<string,string> }
  * Response: 200 application/hwp+zip (attachment) | 4xx/5xx { error }
  *
  * 템플릿은 동일 origin의 정적 자산(/hwpx-templates/*)을 fetch 로 로드한다
  * (로컬·Vercel 양쪽에서 안정적). 토큰 치환은 lib/hwpx/generate 의 순수 코어 사용.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { generateHwpx } from "@/lib/hwpx/generate";
 import { getFormDef } from "@/lib/hwpx/form-fields";
+import {
+  requireOrgMembership,
+  type MembershipQueryClient,
+} from "@/lib/api/require-org-membership";
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+  { db: { schema: "pfam" } }
+);
+const membershipClient = supabase as unknown as MembershipQueryClient;
+
+/** 공통 가드의 상태코드 → 이 라우트의 { error: { code, message } } 형식. */
+const AUTH_ERRORS: Record<number, [string, string]> = {
+  400: ["INVALID_REQUEST", "유효한 orgId가 필요합니다."],
+  401: ["UNAUTHORIZED", "로그인이 필요합니다."],
+  403: ["FORBIDDEN", "해당 기관에 대한 권한이 없습니다."],
+  500: ["AUTH_CHECK_FAILED", "권한 확인 중 오류가 발생했습니다."],
+};
 
 interface GenerateBody {
+  orgId?: unknown;
   formId?: string;
   values?: Record<string, string>;
 }
@@ -39,6 +60,16 @@ export async function POST(request: NextRequest) {
     body = (await request.json()) as GenerateBody;
   } catch {
     return errorResponse("INVALID_REQUEST", "요청 본문이 올바른 JSON이 아닙니다.", 400);
+  }
+
+  // 인증 + 소속 기관 검증 — 미들웨어가 /api 를 공개 경로로 두므로 라우트가 스스로
+  // 로그인 사용자(SSR 쿠키)와 user_organ 소속을 확인한다(다른 hwpx 라우트와 동일).
+  // 비로그인 사용자가 선관위 서식을 임의 값으로 대량 생성하는 것을 막는다.
+  const auth = await requireOrgMembership(body?.orgId, membershipClient);
+  if (!auth.ok) {
+    const status = auth.response.status;
+    const [code, message] = AUTH_ERRORS[status] ?? AUTH_ERRORS[500];
+    return errorResponse(code, message, status);
   }
 
   const { formId, values } = body;

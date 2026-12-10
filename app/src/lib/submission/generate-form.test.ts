@@ -54,9 +54,9 @@ describe("buildPayload", () => {
     expect(p.formId).toBe("43");
     expect((p.values as Record<string, string>).선거구명).toBe("송파구");
   });
-  it("일반 서식: formId+values(orgId 없음)", () => {
+  it("일반 서식: orgId+formId+values (서버 소속 검증용 orgId 포함)", () => {
     const p = buildPayload(form20, { orgId: 5 });
-    expect(p).toEqual({ formId: "20", values: {} });
+    expect(p).toEqual({ orgId: 5, formId: "20", values: {} });
   });
 });
 
@@ -109,6 +109,11 @@ describe("generateFormBlob", () => {
 
   it("dataFill 서식에 orgId 없으면 fetch 없이 throw", async () => {
     await expect(generateFormBlob(form7, { orgId: null })).rejects.toThrow("사용기관");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("일반 서식도 orgId 없으면 fetch 없이 throw (서버가 소속 검증)", async () => {
+    await expect(generateFormBlob(form20, { orgId: null })).rejects.toThrow("사용기관");
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

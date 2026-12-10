@@ -41,7 +41,7 @@ export function endpointFor(def: HwpxFormDef): string {
 
 /**
  * 서식별 POST payload. dataFill 은 orgId(+formId 분기, 하이브리드면 values),
- * 일반 서식은 formId+values. (FormInputPanel 기존 두 핸들러의 payload 와 동일)
+ * 일반 서식은 orgId+formId+values(서버가 로그인·소속 기관을 검증하므로 orgId 필수).
  */
 export function buildPayload(
   def: HwpxFormDef,
@@ -52,18 +52,18 @@ export function buildPayload(
     if (def.fields.length > 0) payload.values = buildFieldValues(def, opts.values ?? {});
     return payload;
   }
-  return { formId: def.id, values: buildFieldValues(def, opts.values ?? {}) };
+  return { orgId: opts.orgId, formId: def.id, values: buildFieldValues(def, opts.values ?? {}) };
 }
 
 /**
  * 서식 1건 생성 → { filename, blob }. 실패 시 서버 에러 메시지로 throw.
- * dataFill 서식은 orgId 필수(없으면 throw — 호출부에서 기관 선택 검증).
+ * 모든 서식이 orgId 필수(없으면 throw — 서버가 소속 기관 권한을 검증한다).
  */
 export async function generateFormBlob(
   def: HwpxFormDef,
   opts: { orgId: number | null; values?: Record<string, string> },
 ): Promise<{ filename: string; blob: Blob }> {
-  if (def.dataFill && !opts.orgId) throw new Error("사용기관을 먼저 선택하세요.");
+  if (!opts.orgId) throw new Error("사용기관을 먼저 선택하세요.");
   const res = await fetch(endpointFor(def), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
