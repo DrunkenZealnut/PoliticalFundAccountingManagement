@@ -36,3 +36,12 @@ describe("isSignupEnabled", () => {
     expect(isSignupEnabled("true")).toBe(false);
   });
 });
+
+describe("validateNewPassword 유니코드", () => {
+  it("이모지는 코드포인트 단위로 센다 (4개 = 4자 → 거부)", () => {
+    expect(validateNewPassword("🔒🔑🔒🔑")).toMatch("8자");
+  });
+  it("이모지 하나만 반복한 비밀번호 거부", () => {
+    expect(validateNewPassword("🔒".repeat(8))).toMatch("반복");
+  });
+});

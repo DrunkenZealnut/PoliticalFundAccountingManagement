@@ -58,7 +58,7 @@ describe("fillExportSortNumbers", () => {
     ]);
     const exp = out.find((x) => x.acc_book_id === 10)!.acc_sort_num!;
     const inc = out.find((x) => x.acc_book_id === 11)!.acc_sort_num!;
-    expect(inc).toBeLessThan(exp);
+    expect(Number(inc)).toBeLessThan(Number(exp));
   });
 
   it("기존 acc_sort_num을 덮어써 정규순서로 일관화한다", () => {

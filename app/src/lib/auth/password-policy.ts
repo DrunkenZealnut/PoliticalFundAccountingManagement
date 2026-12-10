@@ -13,13 +13,14 @@ export const MAX_PASSWORD_LENGTH = 72;
 
 /** 신규 비밀번호가 정책을 만족하면 null, 아니면 사용자에게 보여줄 오류 메시지. */
 export function validateNewPassword(password: string): string | null {
-  if (password.length < MIN_PASSWORD_LENGTH) {
+  // 코드포인트 단위(이모지 등 서로게이트 쌍을 한 글자로)로 센다.
+  if ([...password].length < MIN_PASSWORD_LENGTH) {
     return `비밀번호는 최소 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다.`;
   }
   if (new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH) {
     return `비밀번호가 너무 깁니다(최대 ${MAX_PASSWORD_LENGTH}바이트).`;
   }
-  if (/^(.)\1*$/.test(password)) {
+  if (/^(.)\1*$/u.test(password)) {
     return "같은 문자만 반복한 비밀번호는 사용할 수 없습니다.";
   }
   return null;

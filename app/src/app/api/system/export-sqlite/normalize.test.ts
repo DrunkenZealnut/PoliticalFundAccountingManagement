@@ -192,7 +192,7 @@ describe("selectReferencedCustomers", () => {
 
   it("T-2 org_id 무관(NULL·타org) 참조 거래처도 포함한다", () => {
     const out = selectReferencedCustomers(customers, [{ cust_id: 42 }, { cust_id: 182 }]);
-    expect(out.map((c) => c.cust_id).sort((a, b) => a - b)).toEqual([42, 182]);
+    expect(out.map((c) => Number(c.cust_id)).sort((a, b) => a - b)).toEqual([42, 182]);
   });
 
   it("T-3 어떤 거래도 참조 안 한 거래처는 제외한다", () => {
@@ -202,7 +202,7 @@ describe("selectReferencedCustomers", () => {
 
   it("T-4 acc_book + acc_book_bak 참조 합집합", () => {
     const out = selectReferencedCustomers(customers, [{ cust_id: 11 }], [{ cust_id: 182 }]);
-    expect(out.map((c) => c.cust_id).sort((a, b) => a - b)).toEqual([11, 182]);
+    expect(out.map((c) => Number(c.cust_id)).sort((a, b) => a - b)).toEqual([11, 182]);
   });
 
   it("T-5 빈 거래 → 빈 결과", () => {

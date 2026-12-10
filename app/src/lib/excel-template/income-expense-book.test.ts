@@ -132,7 +132,7 @@ describe("buildIncomeExpenseBookModel", () => {
     });
     expect(m.grandTotal).toBe(agg.byFundingSource.합계);
     for (const acc of m.accounts) {
-      expect(acc.expenseTotal).toBe(agg.byFundingSource[acc.source]);
+      expect(acc.expenseTotal).toBe(agg.byFundingSource[acc.source as keyof typeof agg.byFundingSource]);
     }
   });
 
