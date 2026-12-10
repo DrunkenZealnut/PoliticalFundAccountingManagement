@@ -199,7 +199,10 @@ NEXT_PUBLIC_SUPABASE_URL        # Supabase project URL
 NEXT_PUBLIC_SUPABASE_ANON_KEY   # Public anon key
 SUPABASE_SERVICE_ROLE_KEY       # Server-only, bypasses RLS (required for API routes)
 EPOST_API_KEY                   # 우정사업본부 address search API
+NEXT_PUBLIC_SIGNUP_DISABLED     # optional; "true" hides the 회원가입 toggle on /login (UI only — disable signups in Supabase Auth settings)
 ```
+
+Signup password policy SSOT: `lib/auth/password-policy.ts` (`MIN_PASSWORD_LENGTH=8`, applied to **signup only** — login must keep accepting legacy ≥4-char passwords).
 
 `.env.local` holds these (gitignored via `.env*.local`). Schema changes require running the migration SQL in Supabase manually before deploying code that depends on it.
 
