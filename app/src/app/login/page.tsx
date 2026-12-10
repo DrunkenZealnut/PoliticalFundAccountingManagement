@@ -14,11 +14,10 @@ import {
   validateNewPassword,
 } from "@/lib/auth/password-policy";
 
-const SIGNUP_ENABLED = isSignupEnabled();
-
 export default function LoginPage() {
   const router = useRouter();
   const setUser = useAuth((s) => s.setUser);
+  const signupEnabled = isSignupEnabled(process.env.NEXT_PUBLIC_SIGNUP_DISABLED);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -121,7 +120,7 @@ export default function LoginPage() {
                   : "회원가입"}
             </Button>
           </form>
-          {SIGNUP_ENABLED && (
+          {signupEnabled && (
             <div className="mt-4 text-center">
               <button
                 type="button"

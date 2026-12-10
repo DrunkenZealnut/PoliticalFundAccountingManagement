@@ -30,7 +30,8 @@ export function validateNewPassword(password: string): string | null {
  * 공개 회원가입 노출 여부. 기본은 열림(현재 동작 유지).
  * Supabase 대시보드에서 가입을 끈 경우 NEXT_PUBLIC_SIGNUP_DISABLED=true 로
  * 로그인 화면의 회원가입 토글도 숨긴다(UI만 — 실제 차단은 Supabase 설정이 담당).
+ * 순수 함수 — 호출부가 `process.env.NEXT_PUBLIC_SIGNUP_DISABLED`를 넘긴다(Next 빌드 인라인).
  */
-export function isSignupEnabled(env: string | undefined = process.env.NEXT_PUBLIC_SIGNUP_DISABLED): boolean {
-  return env !== "true";
+export function isSignupEnabled(signupDisabledFlag: string | undefined): boolean {
+  return signupDisabledFlag !== "true";
 }

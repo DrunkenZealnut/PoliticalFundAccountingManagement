@@ -22,12 +22,22 @@ function fill(email: string, password: string) {
 
 describe("LoginPage 비밀번호 정책", () => {
   beforeEach(() => {
+    // 실행 환경의 NEXT_PUBLIC_SIGNUP_DISABLED 와 무관하게 가입 노출 상태로 고정
+    vi.stubEnv("NEXT_PUBLIC_SIGNUP_DISABLED", "");
     signInWithPassword.mockResolvedValue({ data: { user: { id: "u1" } }, error: null });
     signUp.mockResolvedValue({ data: { user: { id: "u2" } }, error: null });
   });
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it("NEXT_PUBLIC_SIGNUP_DISABLED=true 이면 회원가입 토글을 숨긴다", () => {
+    vi.stubEnv("NEXT_PUBLIC_SIGNUP_DISABLED", "true");
+    render(<LoginPage />);
+    expect(screen.queryByText("계정이 없으신가요? 회원가입")).toBeNull();
+    expect(screen.getByRole("button", { name: "로그인" })).toBeInTheDocument();
   });
 
   it("로그인은 정책 이전의 짧은(4자) 비밀번호도 그대로 시도한다", async () => {
