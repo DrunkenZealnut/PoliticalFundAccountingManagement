@@ -451,7 +451,7 @@ export default function BackupPage() {
                       <td className="pr-6 font-mono">{t}</td>
                       <td>
                         반영 {fmt(r.imported)} / 건너뜀 {fmt(r.skipped)}
-                        {r.error ? ` / 비고: ${r.error}` : ""}
+                        {r.error ? ` / 오류: ${r.error}` : ""}
                       </td>
                     </tr>
                   ))}

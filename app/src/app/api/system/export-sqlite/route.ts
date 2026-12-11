@@ -552,6 +552,24 @@ export function stripAppOnlyOpinionColumns(
 }
 
 /**
+ * 서버 col_organ 에만 있는 칼럼. 서버의 PK 는 자동 채번 `id`(scripts/002)지만 공식 COL_ORGAN 은
+ * PK 가 ORG_ID 이고 ID 칼럼이 없다. fetch 가 `SELECT *`라 id 가 따라오고, insertRows 가 이를
+ * 대문자화(ID)해 INSERT 하면 "table COL_ORGAN has no column named ID"로 export 전체가 실패한다
+ * (ACC_BOOK·OPINION 의 앱 전용 칼럼과 같은 종류). → export 직전에 뺀다.
+ */
+const APP_ONLY_COL_ORGAN_COLUMNS = ["id"] as const;
+
+/** 앱 전용 칼럼 제거(공식 COL_ORGAN 포맷 정렬). 뺄 것이 없으면 원본 참조를 그대로 돌려준다. */
+export function stripAppOnlyColOrganColumns(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!APP_ONLY_COL_ORGAN_COLUMNS.some((c) => c in row)) return row;
+  const rest = { ...row };
+  for (const c of APP_ONLY_COL_ORGAN_COLUMNS) delete rest[c];
+  return rest;
+}
+
+/**
  * export용 (계정×과목) 분할 — 재조정 SSOT `buildAdjustedAccBook` 재사용.
  * acc_book(데이터)은 실거래 원본 그대로, 보고자료(.db)에서만 분할(메모리, DB write 없음).
  * 비후보자 무변경. 추적 컬럼은 이후 stripAppOnlyAccBookColumns 가 제거.
@@ -1080,7 +1098,7 @@ export async function GET(request: NextRequest) {
       seenColOrganIds.add(oid);
       return true;
     });
-    insertRows(db, "COL_ORGAN", dedupedColOrgan);
+    insertRows(db, "COL_ORGAN", dedupedColOrgan.map(stripAppOnlyColOrganColumns));
 
     // ALARM: PK = (YEAR, ORG_ID, CHK_YN). 사용자 환경에서 중복 행이 발견됨.
     // remap 후 (YEAR, ORG_ID, CHK_YN) 조합 dedup으로 PK 충돌 완전 차단.

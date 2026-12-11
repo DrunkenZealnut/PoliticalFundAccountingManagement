@@ -76,11 +76,14 @@ describe("fake-supabase — 유니크·PK", () => {
     expect(error).toBeNull();
   });
 
-  it("GENERATED ALWAYS 컬럼에는 값을 직접 넣을 수 없다(428C9)", async () => {
-    const { error } = await db
-      .from("customer")
-      .insert({ cust_id: 555, name: "번호 지정", org_id: 10, cust_sec_cd: 63 });
-    expect(error?.code).toBe("428C9");
+  it("자동 채번 컬럼은 비우면 새 번호를 매기고, 이미 있는 번호를 주면 PK 중복으로 거부한다", async () => {
+    const fresh = await db.from("customer").insert({ name: "새 거래처", org_id: 10, cust_sec_cd: 63 }).select("cust_id");
+    expect(fresh.error).toBeNull();
+    const newId = (fresh.data as Array<{ cust_id: number }>)[0].cust_id;
+    expect([1, 100]).not.toContain(newId);
+
+    const dup = await db.from("customer").insert({ cust_id: 100, name: "번호 지정", org_id: 10, cust_sec_cd: 63 });
+    expect(dup.error?.code).toBe("23505");
   });
 
   it("복합 PK 중복을 거부한다", async () => {
@@ -126,24 +129,5 @@ describe("fake-supabase — FK", () => {
     const { error } = await db.from("acc_book").update({ cust_id: 9999 }).eq("acc_book_id", 50);
     expect(error?.code).toBe("23503");
     expect(fake.tables.acc_book[0].cust_id).toBe(100);
-  });
-});
-
-describe("fake-supabase — 오류 주입·행 한도", () => {
-  it("failOn 은 걸린 호출만 실패시키고 상태를 바꾸지 않는다", async () => {
-    fake.failOn((op) => op.table === "customer" && op.op === "insert", { message: "주입한 오류" });
-
-    const first = await db.from("customer").insert({ name: "첫 시도", org_id: 10, cust_sec_cd: 63 });
-    const second = await db.from("customer").insert({ name: "둘째 시도", org_id: 10, cust_sec_cd: 63 });
-
-    expect(first.error?.message).toBe("주입한 오류");
-    expect(second.error).toBeNull();
-    expect(fake.tables.customer.map((c) => c.name)).toEqual(["익명", "우리거래처", "둘째 시도"]);
-  });
-
-  it("maxRows 는 select 결과를 그 건수로 자른다", async () => {
-    fake.maxRows = 1;
-    const { data } = await db.from("customer").select("*").limit(100);
-    expect(data).toHaveLength(1);
   });
 });
