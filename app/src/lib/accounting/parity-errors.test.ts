@@ -6,8 +6,8 @@ import {
 } from "./parity-errors";
 
 describe("PARITY_ERROR_CODES", () => {
-  it("7개 코드 모두 정의됨", () => {
-    expect(Object.keys(PARITY_ERROR_CODES)).toHaveLength(7);
+  it("8개 코드 모두 정의됨", () => {
+    expect(Object.keys(PARITY_ERROR_CODES)).toHaveLength(8);
   });
 
   it("코드는 PARITY-NNN 형식", () => {
@@ -44,6 +44,17 @@ describe("ParityError class", () => {
 });
 
 describe("ParityErrors factory", () => {
+  it("restorePrecheckFailed → PARITY-008, 422 — 안내 문구와 상세를 그대로 싣는다", () => {
+    const e = ParityErrors.restorePrecheckFailed("코드표를 먼저 맞추세요", { missingCodes: [{ cv_id: 777 }] });
+    expect(e.code).toBe("PARITY-008");
+    expect(e.httpStatus).toBe(422);
+    expect(e.toResponse().error).toEqual({
+      code: "PARITY-008",
+      message: "코드표를 먼저 맞추세요",
+      details: { missingCodes: [{ cv_id: 777 }] },
+    });
+  });
+
   it("sqliteHeaderInvalid → PARITY-004, 400", () => {
     const e = ParityErrors.sqliteHeaderInvalid();
     expect(e.code).toBe("PARITY-004");

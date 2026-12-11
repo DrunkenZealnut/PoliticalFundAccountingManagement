@@ -13,6 +13,7 @@ export const PARITY_ERROR_CODES = {
   IMPORT_CONFLICT_POLICY_REQUIRED: "PARITY-005",
   SQLJS_INIT_FAILED: "PARITY-006",
   ORGAN_CREDENTIALS_MISSING: "PARITY-007",
+  RESTORE_PRECHECK_FAILED: "PARITY-008",
 } as const;
 
 export type ParityErrorCode = typeof PARITY_ERROR_CODES[keyof typeof PARITY_ERROR_CODES];
@@ -113,5 +114,9 @@ export const ParityErrors = {
       400,
       details,
     );
+  },
+  /** 자료복구 사전 검사 실패 — 아무것도 지우거나 쓰지 않은 상태에서 멈춘다. */
+  restorePrecheckFailed(message: string, details?: Record<string, unknown>): ParityError {
+    return new ParityError(PARITY_ERROR_CODES.RESTORE_PRECHECK_FAILED, message, 422, details);
   },
 };
