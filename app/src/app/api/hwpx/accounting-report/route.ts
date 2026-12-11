@@ -14,7 +14,7 @@
  *   22-4 buildIncomeLedgerModel → renderIncomeLedgerSection(표 행 복제)
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createSupabaseServer } from "@/lib/supabase/server";
@@ -42,11 +42,7 @@ import {
 import type { Shortfall } from "@/lib/accounting/fund-realloc";
 import { logShortfalls, shortfallHeaders } from "@/lib/accounting/shortfall-surface";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 /** 지원 서식 → 채움 템플릿. */
 const TEMPLATES: Record<string, string> = {

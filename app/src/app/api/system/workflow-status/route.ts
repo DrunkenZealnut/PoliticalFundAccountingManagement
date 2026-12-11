@@ -1,15 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
 } from "@/lib/api/require-org-membership";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 // 실측 가능한 단계만 포함 (settlement/reports/backup/donors는 완료 신호가 없어 제외)
 const WORKFLOW_DEFINITIONS: Record<string, string[]> = {

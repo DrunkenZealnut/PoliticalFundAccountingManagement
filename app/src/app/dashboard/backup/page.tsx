@@ -235,8 +235,8 @@ export default function BackupPage() {
   async function handleRestore() {
     const policyLabel = {
       overwrite: "전체 교체 (기존 거래·거래처 삭제 후 복구)",
-      skip: "거래 유지 (참조코드·기관정보만 갱신)",
-      merge: "거래 유지 (참조코드·기관정보만 갱신)",
+      skip: "거래 유지 (기관정보만 갱신)",
+      merge: "거래 유지 (기관정보만 갱신)",
     }[conflictPolicy];
 
     const warn =
@@ -388,8 +388,8 @@ export default function BackupPage() {
               onChange={(e) => setConflictPolicy(e.target.value as ConflictPolicy)}
             >
               <option value="overwrite">전체 교체 (기존 거래·거래처 삭제 후 복구)</option>
-              <option value="skip">거래 유지 (참조코드·기관정보만 갱신)</option>
-              <option value="merge">거래 유지 (참조코드·기관정보만 갱신)</option>
+              <option value="skip">거래 유지 (기관정보만 갱신)</option>
+              <option value="merge">거래 유지 (기관정보만 갱신)</option>
             </select>
           </div>
           <Button variant="outline" onClick={handlePreview} disabled={busy || !restoreFile}>

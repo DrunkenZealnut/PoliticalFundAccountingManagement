@@ -62,6 +62,9 @@ vi.mock("@supabase/supabase-js", () => {
         return Promise.resolve({ data: state.settledOpinion, error: null });
       if (table === "acc_book")
         return Promise.resolve({ data: state.accRows[0] ?? null, error: null });
+      // 거래처 범위 검사(쓰기 가드)용 — 요청 org(10)의 거래처로 응답한다.
+      if (table === "customer")
+        return Promise.resolve({ data: { cust_id: 5, org_id: 10, name: "거래처" }, error: null });
       return Promise.resolve({ data: null, error: null });
     });
     // await chain (delete org 역조회, insert/update/delete 최종)

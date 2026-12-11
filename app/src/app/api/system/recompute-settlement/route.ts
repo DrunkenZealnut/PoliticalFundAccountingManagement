@@ -19,7 +19,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -31,11 +31,7 @@ import {
 } from "@/lib/accounting/settlement-calc";
 import { sumEstateAmount } from "@/lib/accounting/estate-types";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } },
-);
+const supabase = createServiceClient();
 
 interface RecomputeRequest {
   orgId?: number;

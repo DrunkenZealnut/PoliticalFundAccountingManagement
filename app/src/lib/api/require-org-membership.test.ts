@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { requireOrgMembership, type MembershipQueryClient } from "./require-org-membership";
+import {
+  requireOrgMembership,
+  requireUser,
+  type MembershipQueryClient,
+} from "./require-org-membership";
+
+// 가드는 service_role 키가 없으면 500 으로 멈춘다 — 기본 케이스는 키가 있는 상태로 돈다.
+vi.hoisted(() => {
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
+});
 
 /**
  * requireOrgMembership 공통 가드 유닛 테스트.
@@ -99,5 +108,36 @@ describe("requireOrgMembership", () => {
     const r = await requireOrgMembership(0, fakeClient());
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.response.status).toBe(400);
+  });
+});
+
+describe("requireOrgMembership — service_role 키 미설정", () => {
+  it("키가 없으면 소속 여부와 무관하게 500 (anon 대체 없이 멈춘다)", async () => {
+    const saved = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await requireOrgMembership(10, fakeClient());
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.response.status).toBe(500);
+    } finally {
+      process.env.SUPABASE_SERVICE_ROLE_KEY = saved;
+      errSpy.mockRestore();
+    }
+  });
+});
+
+describe("requireUser", () => {
+  it("로그인 사용자면 ok + userId", async () => {
+    state.user = { id: "u1" };
+    const r = await requireUser();
+    expect(r).toEqual({ ok: true, userId: "u1" });
+  });
+  it("비로그인은 401", async () => {
+    state.user = null;
+    const r = await requireUser();
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.response.status).toBe(401);
+    state.user = { id: "u1" };
   });
 });

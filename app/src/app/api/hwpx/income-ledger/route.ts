@@ -10,7 +10,7 @@
  *       buildIncomeLedgerModel → form-7-fill.hwpx 표/행 복제 → 재패키징.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import JSZip from "jszip";
@@ -27,11 +27,7 @@ import { CANDIDATE_SEC_CDS } from "@/lib/accounting/organ-pair";
 import type { ReallocRow, Shortfall } from "@/lib/accounting/fund-realloc";
 import { renderIncomeLedgerSection } from "@/lib/hwpx/owpml-table";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 const TEMPLATE = "form-7-fill.hwpx";
 const SECTION_PATH = "Contents/section0.xml";

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -12,11 +12,7 @@ import {
   EVIDENCE_SIGNED_URL_TTL,
 } from "@/lib/evidence/storage-path";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 const BUCKET = EVIDENCE_BUCKET;
 const SIGNED_URL_TTL = EVIDENCE_SIGNED_URL_TTL;
@@ -100,13 +96,36 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 거래당 첨부 한도 검증 (acc_book에 연결된 경우만)
+    // 저장 경로·메타데이터에는 검증된 org 만 쓴다(요청 원문 문자열을 경로에 넣지 않는다).
+    const verifiedOrgId = auth.orgId;
+
+    // 거래에 연결하는 업로드면, 그 거래가 요청한 기관의 장부인지 확인한다.
+    let verifiedAccBookId: number | null = null;
     if (accBookId) {
+      const n = Number(accBookId);
+      if (!Number.isInteger(n) || n <= 0) {
+        return NextResponse.json({ error: "유효한 accBookId가 필요합니다" }, { status: 400 });
+      }
+      const { data: book, error: bookError } = await supabase
+        .from("acc_book")
+        .select("acc_book_id")
+        .eq("acc_book_id", n)
+        .eq("org_id", verifiedOrgId)
+        .maybeSingle();
+      if (bookError) return NextResponse.json({ error: bookError.message }, { status: 500 });
+      if (!book) {
+        return NextResponse.json({ error: "해당 기관의 거래를 찾을 수 없습니다" }, { status: 404 });
+      }
+      verifiedAccBookId = n;
+    }
+
+    // 거래당 첨부 한도 검증 (acc_book에 연결된 경우만)
+    if (verifiedAccBookId !== null) {
       const { count } = await supabase
         .from("evidence_file")
         .select("file_id", { count: "exact", head: true })
-        .eq("acc_book_id", Number(accBookId))
-        .eq("org_id", Number(orgId));
+        .eq("acc_book_id", verifiedAccBookId)
+        .eq("org_id", verifiedOrgId);
       if ((count ?? 0) >= EVIDENCE_MAX_FILES) {
         return NextResponse.json(
           { error: `증빙파일은 거래당 최대 ${EVIDENCE_MAX_FILES}건까지 첨부할 수 있습니다.` },
@@ -127,8 +146,8 @@ export async function POST(request: NextRequest) {
 
     // 체계적 경로 생성: {orgId}/acc/{accBookId}/{ts}_{seq}_{safe}.ext
     const storagePath = buildEvidenceStoragePath({
-      orgId,
-      accBookId: accBookId || null,
+      orgId: verifiedOrgId,
+      accBookId: verifiedAccBookId,
       fileName,
       seq: typeof index === "number" ? index : 0,
       timestamp: Date.now(),
@@ -148,8 +167,8 @@ export async function POST(request: NextRequest) {
 
     // 메타데이터 저장
     const { data, error } = await supabase.from("evidence_file").insert({
-      acc_book_id: accBookId || null,
-      org_id: orgId,
+      acc_book_id: verifiedAccBookId,
+      org_id: verifiedOrgId,
       file_name: fileName,
       file_type: fileType,
       storage_path: storagePath,

@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+// 라우트는 service_role 키가 없으면 500 으로 멈춘다 — 테스트는 키가 있는 상태로 돈다.
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://localhost";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
+});
+
 /**
  * Supabase 클라이언트 모킹.
  * 테이블 체인(from().select().eq()...)과 storage를 설정 가능한 state로 제어한다.
@@ -23,6 +29,8 @@ const state: {
   removeError: unknown;
   uploadError: unknown;
   lastUpload: { path: string; opts: unknown } | null;
+  /** acc_book 테이블(거래의 소속 기관 확인용). 필터(eq)를 실제로 적용해 찾는다. */
+  accBooks: Array<Record<string, unknown>>;
 } = {
   user: { id: "u1" },
   membership: { org_id: 7 },
@@ -39,7 +47,14 @@ const state: {
   removeError: null,
   uploadError: null,
   lastUpload: null,
+  accBooks: [],
 };
+
+// 기본 장부: 거래 3 은 기관 7 것, 거래 99 는 다른 기관(8) 것.
+const DEFAULT_ACC_BOOKS = [
+  { acc_book_id: 3, org_id: 7 },
+  { acc_book_id: 99, org_id: 8 },
+];
 
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServer: vi.fn(() =>
@@ -54,6 +69,7 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@supabase/supabase-js", () => {
   function makeChain(table: string) {
     const chain: Record<string, unknown> = { _mode: null };
+    const eqFilters: Array<[string, unknown]> = [];
     chain.select = vi.fn((_cols?: string, opts?: { head?: boolean }) => {
       if (opts?.head) chain._mode = "count";
       return chain;
@@ -66,13 +82,21 @@ vi.mock("@supabase/supabase-js", () => {
       chain._mode = "delete";
       return chain;
     });
-    chain.eq = vi.fn(() => chain);
+    chain.eq = vi.fn((col: string, val: unknown) => {
+      eqFilters.push([col, val]);
+      return chain;
+    });
     chain.order = vi.fn(() => Promise.resolve({ data: state.listRows, error: state.listError }));
     chain.single = vi.fn(() => Promise.resolve({ data: state.insertRow, error: state.insertError }));
     chain.maybeSingle = vi.fn(() => {
       // requireOrgMembership 의 user_organ 소속조회는 membership 을 반환한다.
       if (table === "user_organ")
         return Promise.resolve({ data: state.membership, error: state.membershipError });
+      // 거래의 소속 기관 확인 — 걸린 조건(acc_book_id, org_id)을 모두 만족하는 행만 돌려준다.
+      if (table === "acc_book") {
+        const row = state.accBooks.find((r) => eqFilters.every(([c, v]) => r[c] === v)) ?? null;
+        return Promise.resolve({ data: row, error: null });
+      }
       return Promise.resolve({ data: state.findRow, error: state.findError });
     });
     chain.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
@@ -130,6 +154,7 @@ function reset() {
     removeError: null,
     uploadError: null,
     lastUpload: null,
+    accBooks: DEFAULT_ACC_BOOKS.map((r) => ({ ...r })),
   });
 }
 
@@ -202,6 +227,52 @@ describe("POST /api/evidence-file", () => {
     // 계층 경로 스킴: {orgId}/acc/{accBookId}/{ts}_{seq}_{safe}.ext
     expect(state.lastUpload?.path).toMatch(/^7\/acc\/3\/\d+_2_/);
     expect(state.lastUpload?.path).toMatch(/\.jpg$/);
+  });
+
+  it("다른 기관의 거래(accBookId)에는 올릴 수 없다 — 404, 업로드·메타 저장 없음", async () => {
+    state.insertRow = { file_id: 9 };
+    const res = await POST(
+      new NextRequest("http://t/api/evidence-file", {
+        method: "POST",
+        body: JSON.stringify(body({ accBookId: 99 })), // 기관 8 의 거래, 요청 기관은 7
+      })
+    );
+    expect(res.status).toBe(404);
+    expect(state.lastUpload).toBeNull();
+  });
+
+  it("없는 거래(accBookId)도 404, 업로드 없음", async () => {
+    const res = await POST(
+      new NextRequest("http://t/api/evidence-file", {
+        method: "POST",
+        body: JSON.stringify(body({ accBookId: 12345 })),
+      })
+    );
+    expect(res.status).toBe(404);
+    expect(state.lastUpload).toBeNull();
+  });
+
+  it("정수가 아닌 accBookId 는 400 (저장 경로에 요청 원문을 쓰지 않는다)", async () => {
+    const res = await POST(
+      new NextRequest("http://t/api/evidence-file", {
+        method: "POST",
+        body: JSON.stringify(body({ accBookId: "3/../../8" })),
+      })
+    );
+    expect(res.status).toBe(400);
+    expect(state.lastUpload).toBeNull();
+  });
+
+  it("거래에 연결하지 않는 업로드(accBookId 없음)는 그대로 된다", async () => {
+    state.insertRow = { file_id: 10, acc_book_id: null };
+    const res = await POST(
+      new NextRequest("http://t/api/evidence-file", {
+        method: "POST",
+        body: JSON.stringify(body({ accBookId: undefined })),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(state.lastUpload?.path).toMatch(/^7\/unlinked\//);
   });
 
   it("필수 필드 누락 시 400", async () => {

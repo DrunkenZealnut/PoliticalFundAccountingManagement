@@ -1,0 +1,165 @@
+// @vitest-environment node
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { NextRequest } from "next/server";
+import initSqlJs, { type SqlJsStatic } from "sql.js";
+import path from "path";
+import { readFileSync } from "fs";
+import type { FakeSupabase } from "@/__tests__/fake-supabase";
+
+/**
+ * /api/system/export-sqlite (자료백업) — 거래처·주소의 기관 범위.
+ *  - 그 기관 거래처와 그 기관 장부가 참조하는 거래처만 내보낸다(다른 기관 거래처 0).
+ *  - 장부가 참조하는 거래처는 기관이 달라도 빠지지 않는다(FK 고아 0).
+ * 라우트가 만든 .db 를 실제로 열어 확인한다.
+ */
+const h = vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://localhost";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
+  return { user: { id: "u1" } as { id: string } | null, fake: null as unknown as FakeSupabase };
+});
+
+vi.mock("@supabase/supabase-js", async () => {
+  const { createFakeSupabase } = await import("@/__tests__/fake-supabase");
+  h.fake = createFakeSupabase();
+  return { createClient: vi.fn(() => h.fake.client) };
+});
+vi.mock("@/lib/supabase/server", () => ({
+  createSupabaseServer: vi.fn(async () => ({
+    auth: { getUser: async () => ({ data: { user: h.user }, error: null }) },
+  })),
+}));
+
+import { GET } from "./route";
+
+let SQL: SqlJsStatic;
+beforeAll(async () => {
+  SQL = await initSqlJs({
+    wasmBinary: readFileSync(path.join(process.cwd(), "node_modules", "sql.js", "dist", "sql-wasm.wasm")),
+  });
+});
+
+const organ = (orgId: number, name: string) => ({
+  org_id: orgId,
+  org_sec_cd: 50, // 후보자·후원회가 아닌 단일 기관(페어 없음)
+  org_name: name,
+  reg_num: "1234567890",
+  userid: "user",
+  passwd: "pass",
+  acc_from: "20260101",
+  acc_to: "20261231",
+});
+const cust = (custId: number, orgId: number | null, name: string) => ({
+  cust_id: custId,
+  cust_sec_cd: 63,
+  reg_num: "900101",
+  name,
+  org_id: orgId,
+});
+const book = (id: number, orgId: number, custId: number, incm = 2) => ({
+  acc_book_id: id,
+  org_id: orgId,
+  incm_sec_cd: incm,
+  acc_sec_cd: incm,
+  item_sec_cd: incm === 1 ? 94 : 97,
+  exp_sec_cd: 0,
+  cust_id: custId,
+  acc_date: "20260601",
+  content: `거래 ${id}`,
+  acc_amt: 1000,
+  rcp_yn: "N",
+});
+const addr = (custId: number, text: string) => ({ cust_id: custId, cust_seq: 1, addr: text });
+
+beforeEach(() => {
+  h.user = { id: "u1" };
+  h.fake.reset();
+  h.fake.seed({
+    user_organ: [{ user_id: "u1", org_id: 10 }],
+    organ: [organ(10, "우리기관"), organ(11, "남의기관")],
+    customer: [
+      cust(1, null, "익명"),
+      cust(100, 10, "우리-사용"),
+      cust(101, 10, "우리-미사용"),
+      cust(200, 11, "남의-미참조"),
+      cust(201, 11, "남의-우리장부가참조"),
+      cust(300, null, "미지정-우리장부가참조"),
+      cust(301, null, "미지정-미참조"),
+      cust(302, null, "미지정-우리백업이참조"),
+    ],
+    customer_addr: [addr(100, "우리 주소"), addr(200, "남의 주소"), addr(201, "참조 주소"), addr(301, "미참조 주소")],
+    acc_book: [
+      book(1, 10, 100, 1),
+      book(2, 10, 201),
+      book(3, 10, 300),
+      book(4, 10, 1),
+      book(5, 11, 200), // 다른 기관의 거래
+    ],
+    acc_book_bak: [{ ...book(1, 10, 302), bak_id: 1, work_kind: 1 }],
+  });
+});
+
+async function exportDb(qs: string) {
+  const res = await GET(new NextRequest(`http://t/api/system/export-sqlite?${qs}`));
+  expect(res.status).toBe(200);
+  const db = new SQL.Database(new Uint8Array(await res.arrayBuffer()));
+  const column = (sql: string) => (db.exec(sql)[0]?.values ?? []).map((v) => v[0]);
+  return { column };
+}
+
+const ORPHANS = `SELECT COUNT(*) FROM ACC_BOOK b LEFT JOIN CUSTOMER c ON c.CUST_ID = b.CUST_ID WHERE c.CUST_ID IS NULL`;
+const BAK_ORPHANS = `SELECT COUNT(*) FROM ACC_BOOK_BAK b LEFT JOIN CUSTOMER c ON c.CUST_ID = b.CUST_ID WHERE c.CUST_ID IS NULL`;
+
+describe("자료백업 — 거래처·주소 범위", () => {
+  it("full: 그 기관 거래처 + 장부가 참조하는 거래처만 들어간다", async () => {
+    const { column } = await exportDb("orgId=10");
+
+    // -999 는 PFund2 표준 익명(항상 보장). 200(남의-미참조)·301(미지정-미참조)은 없다.
+    expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([
+      -999, 1, 100, 101, 201, 300, 302,
+    ]);
+    expect(column("SELECT NAME FROM CUSTOMER")).not.toContain("남의-미참조");
+    expect(column("SELECT CUST_ID FROM CUSTOMER_ADDR ORDER BY CUST_ID")).toEqual([100, 201]);
+    expect(column("SELECT ADDR FROM CUSTOMER_ADDR")).not.toContain("남의 주소");
+  });
+
+  it("full: 장부·백업이 참조하는 거래처가 하나도 빠지지 않는다(FK 고아 0)", async () => {
+    const { column } = await exportDb("orgId=10");
+    expect(column("SELECT COUNT(*) FROM ACC_BOOK")).toEqual([4]);
+    expect(column(ORPHANS)).toEqual([0]);
+    expect(column(BAK_ORPHANS)).toEqual([0]);
+  });
+
+  it("master: 거래는 싣지 않지만 거래처 범위는 같다", async () => {
+    const { column } = await exportDb("orgId=10&mode=master");
+    expect(column("SELECT COUNT(*) FROM ACC_BOOK")).toEqual([0]);
+    expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([
+      -999, 1, 100, 101, 201, 300, 302,
+    ]);
+    expect(column("SELECT CUST_ID FROM CUSTOMER_ADDR ORDER BY CUST_ID")).toEqual([100, 201]);
+  });
+
+  it("data1: 내보내는 거래가 참조하는 거래처만 들어가고 고아가 없다", async () => {
+    const { column } = await exportDb("orgId=10&mode=data1");
+    expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([-999, 1, 100, 201, 300, 302]);
+    expect(column(ORPHANS)).toEqual([0]);
+  });
+
+  it("거래처·주소를 기관 조건 없이 통째로 읽지 않는다", async () => {
+    await exportDb("orgId=10");
+    const reads = h.fake.ops.filter(
+      (o) => o.op === "select" && (o.table === "customer" || o.table === "customer_addr"),
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const r of reads) {
+      const scoped = r.filters.some(
+        (f) => (f.kind === "eq" && f.col === "org_id") || (f.kind === "in" && f.col === "cust_id"),
+      );
+      expect(scoped, `${r.table} 조회에 범위 조건이 없다`).toBe(true);
+    }
+  });
+
+  it("소속되지 않은 기관은 403", async () => {
+    const res = await GET(new NextRequest("http://t/api/system/export-sqlite?orgId=11"));
+    expect(res.status).toBe(403);
+  });
+});

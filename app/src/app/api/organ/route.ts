@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { EVIDENCE_BUCKET } from "@/lib/evidence/storage-path";
 
@@ -20,12 +20,8 @@ export const maxDuration = 60;
 // 조용히 어긋나므로 fallback 없이 명시적으로 구성하고, 요청 시 fail-fast로 검증한다.
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  // 빌드/임포트 단계 크래시 방지를 위해 init은 폴백을 두되, 실제 동작은 아래 가드로 차단
-  SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+// 클라이언트는 첫 사용 때 만들어지므로(지연 생성) 키가 없어도 임포트는 안전하다. anon 대체 없음.
+const supabase = createServiceClient();
 
 const MAX_ROWS = 100000;
 

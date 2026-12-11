@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
+import { collectCustIds, selectOrgScopedCustomers } from "@/lib/api/customer-scope";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -29,11 +30,7 @@ import {
   type RestoreTimestamp,
 } from "@/lib/accounting/pfund2-constants";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 // Column name mapping: PostgreSQL snake_case → SQLite UPPER_CASE
 const COL_MAP: Record<string, string> = {
@@ -628,6 +625,54 @@ async function fetchTable(
   return data || [];
 }
 
+/** id 목록으로 행을 읽는다(URL 길이 제한을 피하려 청크로 나눔). */
+async function fetchByIds(table: string, col: string, ids: number[]) {
+  const CHUNK = 300;
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("*")
+      .in(col, ids.slice(i, i + CHUNK))
+      .limit(100000);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...((data || []) as Record<string, unknown>[]));
+  }
+  return out;
+}
+
+/** 그 기관 장부(ACC_BOOK·ACC_BOOK_BAK)가 참조하는 cust_id — 거래를 싣지 않는 master 모드용. */
+async function fetchOrgBookCustRefs(orgId: number) {
+  const out: Record<string, unknown>[] = [];
+  for (const table of ["acc_book", "acc_book_bak"]) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("cust_id")
+      .eq("org_id", orgId)
+      .limit(100000);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...((data || []) as Record<string, unknown>[]));
+  }
+  return out;
+}
+
+/**
+ * 내보낼 거래처·주소를 읽는다 — 그 기관 거래처와 그 기관 장부가 참조하는 거래처만.
+ * 다른 기관의 거래처·주소는 조회하지 않는다. 장부가 참조하는 기관 미지정·타 기관 거래처는
+ * 포함해 FK 고아(윈도우 프로그램의 수입·지출부 행 누락)를 만들지 않는다.
+ */
+async function fetchScopedCustomers(orgId: number, referencedCustIds: ReadonlySet<number>) {
+  const own = (await fetchTable("customer", { col: "org_id", orgId })) as Record<string, unknown>[];
+  const ownIds = collectCustIds(own);
+  const missing = [...referencedCustIds].filter((id) => !ownIds.has(id));
+  const referenced = await fetchByIds("customer", "cust_id", missing);
+  const customer = selectOrgScopedCustomers([...own, ...referenced], orgId, referencedCustIds).sort(
+    (a, b) => Number(a.cust_id) - Number(b.cust_id),
+  );
+  const customerAddr = await fetchByIds("customer_addr", "cust_id", [...collectCustIds(customer)]);
+  return { customer, customerAddr };
+}
+
 function insertRows(
   db: InstanceType<Awaited<ReturnType<typeof initSqlJs>>["Database"]>,
   tableName: string,
@@ -786,12 +831,10 @@ export async function GET(request: NextRequest) {
     db.run(SQLITE_DDL);
 
     // Fetch all data from Supabase
-    const [organList, customer, customerAddr, accBook, accBookBak, accBookSend,
+    const [organList, accBook, accBookBak, accBookSend,
       estate, opinion, codeset, codevalue, accRel, sumRept, colOrgan, alarm,
     ] = await Promise.all([
       fetchTable("organ", { col: "org_id", orgId: numOrgId }),
-      fetchTable("customer"),
-      fetchTable("customer_addr"),
       // master 모드: 거래 테이블 빈 배열. full/year 모드: 정상 fetch.
       isMasterMode ? Promise.resolve([]) : fetchTable("acc_book", { col: "org_id", orgId: numOrgId }, yearFilter),
       isMasterMode ? Promise.resolve([]) : fetchTable("acc_book_bak", { col: "org_id", orgId: numOrgId }, yearFilter),
@@ -811,6 +854,15 @@ export async function GET(request: NextRequest) {
       db.close();
       return NextResponse.json({ error: "organ not found" }, { status: 404 });
     }
+
+    // 거래처·주소: 그 기관 것 + 그 기관 장부가 참조하는 것만 읽는다(전 기관 조회 금지).
+    //   master 모드는 거래를 싣지 않지만, 장부가 참조하는 거래처는 빠지지 않게 참조 id 만 따로 읽는다.
+    const referencedCustIds = collectCustIds(
+      isMasterMode
+        ? await fetchOrgBookCustRefs(numOrgId)
+        : [...(accBook as Record<string, unknown>[]), ...(accBookBak as Record<string, unknown>[])],
+    );
+    const { customer, customerAddr } = await fetchScopedCustomers(numOrgId, referencedCustIds);
     const supabaseOrgan = organList[0] as SupabaseOrgan;
 
     // Build ORGAN export rows + org_id remap (supports 후보자+후원회 pair)
@@ -909,7 +961,8 @@ export async function GET(request: NextRequest) {
       exportCodeNames,
     ).map(splitOfficialReceiptNo);
 
-    // Customer — data1/data2 모드는 "거래(ACC_BOOK/ACC_BOOK_BAK)가 참조하는 cust_id"로 선정한다.
+    // Customer — full/master 는 "그 기관 거래처 + 장부가 참조하는 거래처"(위 fetchScopedCustomers)다.
+    //   data1/data2/restore 모드는 "거래(ACC_BOOK/ACC_BOOK_BAK)가 참조하는 cust_id"로 선정한다.
     //   org_id 필터는 org_id=NULL(공유)·타 org 참조 거래처를 빠뜨려 FK 고아→수입지출부 누락을
     //   유발하므로 참조 기준으로 교체. 익명(-999)은 ENSURE_ANONYMOUS로 별도 보장.
     // org_id는 PFund2 CUSTOMER DDL에 없으므로 insert 전 제거 (011 마이그레이션 대응).

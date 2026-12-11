@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { XMLParser } from "fast-xml-parser";
+import { requireUser } from "@/lib/api/require-org-membership";
 
 const EPOST_URL =
   "http://openapi.epost.go.kr/postal/retrieveNewAdressAreaCdService/retrieveNewAdressAreaCdService/getNewAddressListAreaCd";
 
 export async function GET(request: NextRequest) {
+  // 인가: 로그인 사용자만(외부 우편번호 API 사용량을 비로그인 요청이 쓰지 못하게).
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+
   const keyword = request.nextUrl.searchParams.get("keyword");
   const currentPage = request.nextUrl.searchParams.get("currentPage") || "1";
   const countPerPage = request.nextUrl.searchParams.get("countPerPage") || "10";

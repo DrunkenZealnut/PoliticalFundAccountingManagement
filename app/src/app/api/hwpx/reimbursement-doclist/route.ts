@@ -12,7 +12,7 @@
  *   표/행 동적 복제(renderDoclistSection) → 재패키징.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createSupabaseServer } from "@/lib/supabase/server";
@@ -24,11 +24,7 @@ import {
   type EvidenceSummary,
 } from "@/lib/hwpx/reimbursement-doclist-builder";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } },
-);
+const supabase = createServiceClient();
 
 const TEMPLATE = "form-doclist-fill.hwpx";
 const FILENAME = "선거비용보전_첨부서류목록.hwpx";

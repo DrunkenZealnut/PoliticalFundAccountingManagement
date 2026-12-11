@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
 } from "@/lib/api/require-org-membership";
 
 // Server-side route using service role key to bypass RLS
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 const membershipClient = supabase as unknown as MembershipQueryClient;
 
 // POST action별 대상 org 를 확정 후 소속검증(IDOR 방어).
@@ -99,10 +95,19 @@ export async function POST(request: NextRequest) {
   }
 
   if (action === "update") {
+    if (payload.data == null || typeof payload.data !== "object" || Array.isArray(payload.data)) {
+      return NextResponse.json({ error: "수정할 data 가 필요합니다" }, { status: 400 });
+    }
+    // 거래처의 소속 기관·식별자는 수정 대상이 아니다 — 본문에 실려 와도 버린다
+    // (거래처를 다른 기관으로 옮기지 못하게).
+    const updateData: Record<string, unknown> = { ...(payload.data as Record<string, unknown>) };
+    delete updateData.org_id;
+    delete updateData.cust_id;
     const { error } = await supabase
       .from("customer")
-      .update(payload.data)
-      .eq("cust_id", payload.cust_id);
+      .update(updateData)
+      .eq("cust_id", payload.cust_id)
+      .eq("org_id", guard.orgId);
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ success: true });
   }

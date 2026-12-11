@@ -1,18 +1,18 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 
 // Server-side route using service role key to bypass RLS
 // Code tables are read-only shared reference data
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 let cache: { codeValues: unknown[]; accRels: unknown[]; ts: number } | null = null;
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
 export async function GET() {
+  // service_role 키가 없으면 anon 으로 대체하지 않고 500 으로 멈춘다.
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   // Return from cache if fresh
   if (cache && Date.now() - cache.ts < CACHE_TTL) {
     return NextResponse.json(cache);
