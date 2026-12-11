@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServiceClient } from "@/lib/api/service-client";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -28,6 +28,10 @@ const STEP_META: Record<string, { label: string; href: string; wizardHref?: stri
 };
 
 export async function GET(req: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const orgId = req.nextUrl.searchParams.get("orgId");
   const orgType = req.nextUrl.searchParams.get("orgType") || "candidate";
 

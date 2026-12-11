@@ -4,6 +4,9 @@
  * route.ts에서 분리해 단위테스트 가능하게 한 모듈.
  * - parseConflictPolicy: 사용자 입력(conflictPolicy)을 검증/정규화
  * - bulkInsert / bulkUpsert: 청크 단위 insert/upsert + 실패 시 행 단위 폴백 + 성공/스킵 집계
+ *   ⚠️ 자료복구 라우트는 이 둘을 더 이상 쓰지 않는다. 실패한 행을 건너뛰면 장부가 일부만
+ *   복구된 채 성공으로 보인다 → 복구는 `api/system/import-sqlite/staged-restore.ts`
+ *   (실패 시 전부 되돌리고 실패 응답)를 쓴다. 일부 실패를 허용해도 되는 용도에만 쓸 것.
  *
  * Supabase 클라이언트는 호출자가 주입(BulkClient)한다 — 네트워크 의존 없이 테스트 가능.
  */

@@ -8,8 +8,10 @@ import type { FakeSupabase } from "@/__tests__/fake-supabase";
 
 /**
  * /api/system/export-sqlite (자료백업) — 거래처·주소의 기관 범위.
- *  - 그 기관 거래처와 그 기관 장부가 참조하는 거래처만 내보낸다(다른 기관 거래처 0).
- *  - 장부가 참조하는 거래처는 기관이 달라도 빠지지 않는다(FK 고아 0).
+ *  - 그 기관 거래처와 그 기관 실장부(ACC_BOOK)가 참조하는 거래처만 내보낸다(다른 기관 거래처 0).
+ *  - 실장부가 참조하는 거래처는 기관이 달라도 빠지지 않는다(FK 고아 0).
+ *  - 변경이력(ACC_BOOK_BAK)의 참조는 거래처를 끌어오지 못한다 — 범위 밖을 가리키는 이력 행은
+ *    표준 익명(-999)으로 나간다.
  * 라우트가 만든 .db 를 실제로 열어 확인한다.
  */
 const h = vi.hoisted(() => {
@@ -84,9 +86,17 @@ beforeEach(() => {
       cust(201, 11, "남의-우리장부가참조"),
       cust(300, null, "미지정-우리장부가참조"),
       cust(301, null, "미지정-미참조"),
-      cust(302, null, "미지정-우리백업이참조"),
+      cust(302, null, "미지정-우리이력만참조"),
+      cust(202, 11, "남의-우리이력만참조"),
     ],
-    customer_addr: [addr(100, "우리 주소"), addr(200, "남의 주소"), addr(201, "참조 주소"), addr(301, "미참조 주소")],
+    customer_addr: [
+      addr(100, "우리 주소"),
+      addr(200, "남의 주소"),
+      addr(201, "참조 주소"),
+      addr(301, "미참조 주소"),
+      addr(202, "이력만 참조하는 남의 주소"),
+      addr(302, "이력만 참조하는 미지정 주소"),
+    ],
     acc_book: [
       book(1, 10, 100, 1),
       book(2, 10, 201),
@@ -94,7 +104,12 @@ beforeEach(() => {
       book(4, 10, 1),
       book(5, 11, 200), // 다른 기관의 거래
     ],
-    acc_book_bak: [{ ...book(1, 10, 302), bak_id: 1, work_kind: 1 }],
+    acc_book_bak: [
+      // 변경이력은 거래처에 FK 가 없다 — 어떤 번호든 들어 있을 수 있다.
+      { ...book(1, 10, 302), bak_id: 1, work_kind: 1 },
+      { ...book(2, 10, 202), bak_id: 2, work_kind: 1 },
+      { ...book(3, 10, 101), bak_id: 3, work_kind: 2 }, // 우리 거래처를 가리키는 이력
+    ],
   });
 });
 
@@ -115,33 +130,58 @@ describe("자료백업 — 거래처·주소 범위", () => {
 
     // -999 는 PFund2 표준 익명(항상 보장). 200(남의-미참조)·301(미지정-미참조)은 없다.
     expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([
-      -999, 1, 100, 101, 201, 300, 302,
+      -999, 1, 100, 101, 201, 300,
     ]);
     expect(column("SELECT NAME FROM CUSTOMER")).not.toContain("남의-미참조");
     expect(column("SELECT CUST_ID FROM CUSTOMER_ADDR ORDER BY CUST_ID")).toEqual([100, 201]);
     expect(column("SELECT ADDR FROM CUSTOMER_ADDR")).not.toContain("남의 주소");
   });
 
-  it("full: 장부·백업이 참조하는 거래처가 하나도 빠지지 않는다(FK 고아 0)", async () => {
+  it.each(["", "&mode=data1", "&mode=master"])(
+    "변경이력만 참조하는 거래처·주소는 들어가지 않는다 (orgId=10%s)",
+    async (mode) => {
+      const { column } = await exportDb(`orgId=10${mode}`);
+
+      const custIds = column("SELECT CUST_ID FROM CUSTOMER");
+      expect(custIds).not.toContain(202); // 다른 기관 거래처
+      expect(custIds).not.toContain(302); // 기관 미지정 거래처
+      const names = column("SELECT NAME FROM CUSTOMER");
+      expect(names).not.toContain("남의-우리이력만참조");
+      expect(names).not.toContain("미지정-우리이력만참조");
+      const addrs = column("SELECT ADDR FROM CUSTOMER_ADDR");
+      expect(addrs).not.toContain("이력만 참조하는 남의 주소");
+      expect(addrs).not.toContain("이력만 참조하는 미지정 주소");
+    },
+  );
+
+  it("범위 밖 거래처를 가리키는 변경이력 행은 표준 익명으로 나가고, 우리 거래처를 가리키는 행은 그대로다", async () => {
+    const { column } = await exportDb("orgId=10");
+
+    expect(column("SELECT CUST_ID FROM ACC_BOOK_BAK ORDER BY BAK_ID")).toEqual([-999, -999, 101]);
+    expect(column(BAK_ORPHANS)).toEqual([0]);
+  });
+
+  it("full: 실장부가 참조하는 거래처가 하나도 빠지지 않는다(FK 고아 0)", async () => {
     const { column } = await exportDb("orgId=10");
     expect(column("SELECT COUNT(*) FROM ACC_BOOK")).toEqual([4]);
     expect(column(ORPHANS)).toEqual([0]);
-    expect(column(BAK_ORPHANS)).toEqual([0]);
   });
 
   it("master: 거래는 싣지 않지만 거래처 범위는 같다", async () => {
     const { column } = await exportDb("orgId=10&mode=master");
     expect(column("SELECT COUNT(*) FROM ACC_BOOK")).toEqual([0]);
     expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([
-      -999, 1, 100, 101, 201, 300, 302,
+      -999, 1, 100, 101, 201, 300,
     ]);
     expect(column("SELECT CUST_ID FROM CUSTOMER_ADDR ORDER BY CUST_ID")).toEqual([100, 201]);
   });
 
   it("data1: 내보내는 거래가 참조하는 거래처만 들어가고 고아가 없다", async () => {
     const { column } = await exportDb("orgId=10&mode=data1");
-    expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([-999, 1, 100, 201, 300, 302]);
+    // 101 은 우리 거래처이고 변경이력이 참조한다 — 범위 안이므로 이력의 참조로도 들어간다.
+    expect(column("SELECT CUST_ID FROM CUSTOMER ORDER BY CUST_ID")).toEqual([-999, 1, 100, 101, 201, 300]);
     expect(column(ORPHANS)).toEqual([0]);
+    expect(column(BAK_ORPHANS)).toEqual([0]);
   });
 
   it("거래처·주소를 기관 조건 없이 통째로 읽지 않는다", async () => {

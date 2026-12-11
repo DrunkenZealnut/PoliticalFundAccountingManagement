@@ -10,7 +10,7 @@
  *       buildIncomeLedgerModel → form-7-fill.hwpx 표/행 복제 → 재패키징.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createServiceClient } from "@/lib/api/service-client";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import JSZip from "jszip";
@@ -37,6 +37,10 @@ function errorResponse(code: string, message: string, status: number, extra?: ob
 }
 
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   let body: { orgId?: unknown };
   try {
     body = (await request.json()) as { orgId?: unknown };

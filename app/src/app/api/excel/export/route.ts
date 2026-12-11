@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
-import { createServiceClient } from "@/lib/api/service-client";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -276,6 +276,10 @@ async function loadReadableCustomers(
 /*  GET handler                                                        */
 /* ------------------------------------------------------------------ */
 export async function GET(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const orgId = request.nextUrl.searchParams.get("orgId");
   const type = request.nextUrl.searchParams.get("type"); // income or expense
   const accSecCd = request.nextUrl.searchParams.get("accSecCd");

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServiceClient } from "@/lib/api/service-client";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -40,6 +40,10 @@ async function ensureBucket() {
  * 조직 전체 조회 시 대량 signed URL 생성을 피하기 위함.
  */
 export async function GET(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const accBookId = request.nextUrl.searchParams.get("accBookId");
   const orgId = request.nextUrl.searchParams.get("orgId");
 
@@ -78,6 +82,10 @@ export async function GET(request: NextRequest) {
  * Body: { accBookId, orgId, fileName, fileType, fileData (base64), index? }
  */
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   try {
     const { accBookId, orgId, fileName, fileType, fileData, index } = await request.json();
 
@@ -191,6 +199,10 @@ export async function POST(request: NextRequest) {
  * best-effort: Storage 삭제 실패해도 DB 행은 삭제(고아 객체는 로깅).
  */
 export async function DELETE(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   try {
     const fileIdParam = request.nextUrl.searchParams.get("fileId");
     const orgIdParam = request.nextUrl.searchParams.get("orgId");
