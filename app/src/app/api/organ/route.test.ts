@@ -10,7 +10,7 @@ vi.hoisted(() => {
 
 /**
  * /api/organ 테스트.
- * - service role 클라이언트(@supabase/supabase-js)와 SSR 인증(@/lib/supabase/server)을 모킹.
+ * - service role 클라이언트(@supabase/supabase-js)와 앱 세션(@/lib/app-auth/server)을 모킹.
  * - 테이블별로 maybeSingle/limit/count(head) 결과를 state로 제어한다.
  */
 const state: {
@@ -90,14 +90,8 @@ vi.mock("@supabase/supabase-js", () => {
   return { createClient: vi.fn(() => client) };
 });
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(() =>
-    Promise.resolve({
-      auth: {
-        getUser: vi.fn(() => Promise.resolve({ data: { user: state.user }, error: null })),
-      },
-    })
-  ),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 import { POST } from "./route";

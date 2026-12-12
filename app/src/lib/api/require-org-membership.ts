@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { createSupabaseServer } from "@/lib/supabase/server";
+import { getAppSessionUser } from "@/lib/app-auth/server";
 import { serviceKeyMissingResponse } from "@/lib/api/service-client";
 
 /**
  * service_role API 라우트용 공통 인가 가드 (IDOR 방어 SSOT).
  *
- * 대부분의 API 라우트는 `SUPABASE_SERVICE_ROLE_KEY`로 RLS를 우회하고, 미들웨어는
- * `/api`를 공개 경로로 두므로(lib/supabase/middleware.ts), 각 라우트가 스스로
+ * 대부분의 API 라우트는 `SUPABASE_SERVICE_ROLE_KEY`로 RLS를 우회하고, 미들웨어(src/middleware.ts)가
+ * 앱 세션을 막아도 라우트 자체에서도 다시 확인한다(심층 방어). 각 라우트가 스스로
  * ① 로그인 사용자 확인(SSR 쿠키) ② user_organ 소속검증을 하지 않으면 임의
  * orgId로 타 기관 데이터를 읽고/쓸 수 있다(IDOR). `/api/organ`·`/api/hwpx/income-ledger`가
  * 확립한 4단계 패턴을 한 곳으로 추출해 재사용한다.
@@ -17,7 +17,7 @@ import { serviceKeyMissingResponse } from "@/lib/api/service-client";
  *   // auth.userId, auth.orgId 사용
  *
  * 핵심 원칙:
- * - 클라이언트가 보낸 userId/orgId는 불신 — `auth.getUser()`의 user.id만 신뢰.
+ * - 클라이언트가 보낸 userId/orgId는 불신 — 앱 세션(서명 쿠키)이 유효할 때의 오너 id만 신뢰.
  * - 소속검증은 반드시 service_role 클라이언트로 user_organ을 조회(브라우저 RLS와 무관하게
  *   서버가 진실 판정).
  * - user_organ 조회 error를 0건(=403)으로 오인하지 않도록 error를 먼저 500 처리.
@@ -69,11 +69,8 @@ export async function requireOrgMembership(
     };
   }
 
-  // 1) 인증 사용자 확인 (SSR 쿠키)
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  // 1) 앱 세션 확인 (서명 쿠키 → 고정 오너 id, lib/app-auth)
+  const user = await getAppSessionUser();
   if (!user) {
     return {
       ok: false,
@@ -113,10 +110,7 @@ export type UserResult =
  * 기관 자료를 다루는 라우트는 반드시 `requireOrgMembership` 을 쓴다.
  */
 export async function requireUser(): Promise<UserResult> {
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  const user = await getAppSessionUser();
   if (!user) {
     return {
       ok: false,

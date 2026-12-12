@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { createSupabaseBrowser } from "@/lib/supabase/client";
+import { appLogout, fetchAppUser } from "@/lib/app-auth/client";
 import { useAuth } from "@/stores/auth";
 import { useOrgCycleLock } from "@/hooks/use-org-cycle-lock";
 import { useBeginnerMode, type WorkflowStep } from "@/stores/beginner-mode";
@@ -202,7 +202,7 @@ export default function DashboardLayout({
     return persist.onFinishHydration(() => setHydrated(true));
   }, []);
 
-  // Recover Supabase session or redirect
+  // Recover app session or redirect
   useEffect(() => {
     if (!hydrated) return;
     if (!orgId) {
@@ -210,10 +210,9 @@ export default function DashboardLayout({
       return;
     }
     if (!user) {
-      const supabase = createSupabaseBrowser();
-      supabase.auth.getUser().then(({ data }) => {
-        if (data.user) {
-          setUser(data.user);
+      fetchAppUser().then((appUser) => {
+        if (appUser) {
+          setUser(appUser);
         } else {
           useAuth.getState().clear();
           router.push("/login");
@@ -232,8 +231,7 @@ export default function DashboardLayout({
   }
 
   async function handleLogout() {
-    const supabase = createSupabaseBrowser();
-    await supabase.auth.signOut();
+    await appLogout();
     useAuth.getState().clear();
     router.push("/login");
   }

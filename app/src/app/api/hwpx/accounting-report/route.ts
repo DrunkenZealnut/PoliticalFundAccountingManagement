@@ -17,7 +17,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createSupabaseServer } from "@/lib/supabase/server";
+import { getAppSessionUser } from "@/lib/app-auth/server";
 import { generateHwpx, transformSection } from "@/lib/hwpx/generate";
 import {
   buildIncomeLedgerModel,
@@ -84,10 +84,7 @@ export async function POST(request: NextRequest) {
   }
 
   // 인증 + 멤버십 검증 (income-ledger route 와 동일 IDOR 가드)
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  const user = await getAppSessionUser();
   if (!user) {
     return errorResponse("UNAUTHORIZED", "로그인이 필요합니다.", 401);
   }

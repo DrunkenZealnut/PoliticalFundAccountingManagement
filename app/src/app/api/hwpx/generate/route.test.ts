@@ -11,14 +11,8 @@ const state: {
   membershipError: unknown;
 } = { user: { id: "u1" }, membership: { org_id: 7 }, membershipError: null };
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(() =>
-    Promise.resolve({
-      auth: {
-        getUser: vi.fn(() => Promise.resolve({ data: { user: state.user }, error: null })),
-      },
-    })
-  ),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 vi.mock("@supabase/supabase-js", () => {

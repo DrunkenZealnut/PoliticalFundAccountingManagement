@@ -51,12 +51,13 @@ This uses Next.js 16 which has breaking changes from training data. Always read 
 ```
 app/api/          → route groups: codes, customers, acc-book, organ, excel/export, system/{export-sqlite,import-sqlite,recompute-settlement,workflow-status}, address/search, evidence-file, reimbursement/claim-form/aggregate, hwpx/{generate,income-ledger,accounting-report,reimbursement-claim,reimbursement-doclist}
 app/dashboard/    → 28 pages: income, expense, document-register (manual entry), income-expense-book (재조정 수입·지출부 뷰어), income-expense-report, reports, submit, reset, backup (SQLite backup/restore), customer, customer-batch, organ, aggregate, audit, forms, settlement, estate, codes, submission-forms (선관위 제출서류 HWPX 생성), submission-wizard (제출 산출물 마법사 — 준비상태 점검·미리보기·zip 일괄생성, submission-forms/reports/reimbursement 오케스트레이션), etc. Several are org-type-gated (party-summary, supporter-summary, support-detail, donors) — see Org-Type Differentiation below.
-app/login/        → Supabase email/password auth
+app/login/        → 앱 비밀번호 잠금 화면 (APP_PASSWORD)
 components/chat/  → ChatBubble (static FAQ browser, well-tested)
 components/ui/    → shadcn/ui primitives (Button, Card, Dialog, Table, etc.)
 components/wizard/ → 제출 마법사 4스텝(TrackSelectStep, ReadinessStep, PreviewStep, GenerateStep) — 판정·수치는 lib/accounting/submission-readiness·lib/submission 순수 함수를 그대로 표시만
 hooks/            → use-code-values, use-donation-limit, use-sort, use-undo, use-hwpx-prefill, use-org-cycle-lock (옛 선거주기 org 읽기전용 잠금 — year-separation-p2)
-lib/supabase/     → client.ts (browser), server.ts (SSR), middleware.ts (session)
+lib/supabase/     → client.ts (browser → /api/db 프록시)
+lib/app-auth/     → token (서명 쿠키), server (getAppSessionUser), client (로그인/로그아웃 fetch)
 lib/chat/         → faq-data.ts (static FAQ items only)
 lib/accounting/   → Business logic: settlement-calc (balances), funding-source, submission-forms, submission-readiness (제출 마법사 신호등 판정 — 기존 SSOT 조합만, 신규 계산 0), + PFund2 SQLite compat (organ-pair, pfund2-constants, parity-errors, import-helpers)
 lib/expense-types.ts → Shared 3-level expense type data (선거비용/선거비용외) + PAY_METHODS
@@ -191,21 +192,21 @@ Uploaded receipt/contract images are stored in Supabase Storage (`evidence` buck
 
 ### Auth Flow
 
-Login → Supabase Auth → Select organization (multi-org via `user_organ` table) → Zustand `auth` store persists `{ user, orgId, orgSecCd, orgName, orgType, acctName }` to localStorage.
+**앱 비밀번호 잠금(오너 1인 사용, Supabase Auth 미사용)**: `/login`에서 `APP_PASSWORD`와 비교(`POST /api/app-auth/login`) → `APP_SESSION_SECRET`으로 HMAC 서명한 httpOnly 쿠키(`pfam_session`, `lib/app-auth/token.ts`) → `src/middleware.ts`가 전체 경로를 보호(페이지는 /login 리다이렉트, API 401). 서버의 사용자 id 는 고정 오너 id `APP_OWNER_USER_ID`(기존 `user_organ.user_id` 그대로) — `getAppSessionUser()`(`lib/app-auth/server.ts`)가 `requireOrgMembership`/`requireUser`의 인증 단계. **브라우저 Supabase 클라이언트(`lib/supabase/client.ts`)는 같은 출처 프록시 `/api/db/rest/v1/*`로 나가고 서버가 service_role 로 전달**(rest/v1·pfam 스키마만 허용) — 브라우저에 키 없음, RLS 대신 앱 세션이 방어선. Select organization (multi-org via `user_organ`) → Zustand `auth` store persists `{ user, orgId, orgSecCd, orgName, orgType, acctName }` to localStorage.
 
 ### Environment Variables
 
 ```
 NEXT_PUBLIC_SUPABASE_URL        # Supabase project URL
-NEXT_PUBLIC_SUPABASE_ANON_KEY   # Public anon key
+NEXT_PUBLIC_SUPABASE_ANON_KEY   # (브라우저 직접 조회 없음 — 남아 있는 참조용)
 SUPABASE_SERVICE_ROLE_KEY       # Server-only, bypasses RLS (required for API routes)
 EPOST_API_KEY                   # 우정사업본부 address search API
-NEXT_PUBLIC_SIGNUP_DISABLED     # optional; "true" hides the 회원가입 toggle on /login (UI only — disable signups in Supabase Auth settings)
+APP_PASSWORD                    # 앱 잠금 비밀번호
+APP_SESSION_SECRET              # 세션 쿠키 서명 비밀(32자 이상)
+APP_OWNER_USER_ID               # 오너의 기존 Supabase 사용자 UUID(user_organ.user_id)
 ```
 
-Signup password policy SSOT: `lib/auth/password-policy.ts` (`MIN_PASSWORD_LENGTH=8`, applied to **signup only** — login must keep accepting legacy ≥4-char passwords).
-
-`.env.local` holds these (gitignored via `.env*.local`). Schema changes require running the migration SQL in Supabase manually before deploying code that depends on it.
+`.env.local` holds these (gitignored via `.env*.local`); 이름 목록은 `app/.env.example`. Schema changes require running the migration SQL in Supabase manually before deploying code that depends on it.
 
 ### Deployment
 

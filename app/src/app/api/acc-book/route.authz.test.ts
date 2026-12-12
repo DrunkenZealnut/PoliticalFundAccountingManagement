@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 
 /**
  * /api/acc-book 인가 가드(IDOR 방어) 회귀 테스트.
- * service_role 클라이언트(@supabase/supabase-js)와 SSR 인증(@/lib/supabase/server)을 모킹.
+ * service_role 클라이언트(@supabase/supabase-js)와 앱 세션(@/lib/app-auth/server)을 모킹.
  * 데이터 정확성이 아니라 "비로그인 401 / 비소속 403 / 소속 200" 게이트만 고정한다.
  */
 vi.hoisted(() => {
@@ -83,14 +83,8 @@ vi.mock("@supabase/supabase-js", () => {
   return { createClient: vi.fn(() => client) };
 });
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(() =>
-    Promise.resolve({
-      auth: {
-        getUser: vi.fn(() => Promise.resolve({ data: { user: state.user }, error: null })),
-      },
-    })
-  ),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 import { GET, POST } from "./route";

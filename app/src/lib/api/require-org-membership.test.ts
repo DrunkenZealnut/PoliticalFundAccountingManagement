@@ -12,7 +12,7 @@ vi.hoisted(() => {
 
 /**
  * requireOrgMembership 공통 가드 유닛 테스트.
- * createSupabaseServer(SSR 인증)를 모킹하고, service_role 클라이언트는
+ * getAppSessionUser(앱 세션)를 모킹하고, service_role 클라이언트는
  * user_organ 조회 체인만 갖는 fake로 주입한다.
  */
 const state: {
@@ -25,14 +25,8 @@ const state: {
   membershipError: null,
 };
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(() =>
-    Promise.resolve({
-      auth: {
-        getUser: vi.fn(() => Promise.resolve({ data: { user: state.user }, error: null })),
-      },
-    })
-  ),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 function fakeClient(): MembershipQueryClient {

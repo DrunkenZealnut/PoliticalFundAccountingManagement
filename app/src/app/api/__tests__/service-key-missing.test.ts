@@ -21,10 +21,8 @@ vi.mock("@supabase/supabase-js", () => {
   });
   return { createClient: h.createClient };
 });
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(async () => ({
-    auth: { getUser: async () => ({ data: { user: { id: "u1" } }, error: null }) },
-  })),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => { id: "u1" }),
 }));
 
 import * as accBook from "../acc-book/route";
