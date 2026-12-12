@@ -56,14 +56,8 @@ const DEFAULT_ACC_BOOKS = [
   { acc_book_id: 99, org_id: 8 },
 ];
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(() =>
-    Promise.resolve({
-      auth: {
-        getUser: vi.fn(() => Promise.resolve({ data: { user: state.user }, error: null })),
-      },
-    })
-  ),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 vi.mock("@supabase/supabase-js", () => {

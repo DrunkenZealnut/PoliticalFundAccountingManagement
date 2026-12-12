@@ -6,10 +6,8 @@ import { NextRequest } from "next/server";
  */
 const state: { user: { id: string } | null } = { user: { id: "u1" } };
 
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(async () => ({
-    auth: { getUser: async () => ({ data: { user: state.user }, error: null }) },
-  })),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => state.user),
 }));
 
 import { GET } from "./route";

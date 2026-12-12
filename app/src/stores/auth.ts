@@ -1,11 +1,11 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { User } from "@supabase/supabase-js";
+import type { AppUser } from "@/lib/app-auth/client";
 
 type OrgType = "party" | "lawmaker" | "candidate" | "supporter";
 
 interface AuthState {
-  user: User | null;
+  user: AppUser | null;
   orgId: number | null;
   orgSecCd: number | null;
   orgName: string | null;
@@ -13,7 +13,7 @@ interface AuthState {
   acctName: string | null;
   accFrom: string | null;
   accTo: string | null;
-  setUser: (user: User | null) => void;
+  setUser: (user: AppUser | null) => void;
   setOrgan: (organ: { org_id: number; org_sec_cd: number; org_name: string; acct_name?: string | null; acc_from?: string | null; acc_to?: string | null }) => void;
   /** 선택된 사용기관 정보만 초기화(로그인 user는 유지). 현재 기관 삭제 시 사용. */
   clearOrgan: () => void;

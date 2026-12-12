@@ -15,7 +15,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createSupabaseServer } from "@/lib/supabase/server";
+import { getAppSessionUser } from "@/lib/app-auth/server";
 import { transformSection } from "@/lib/hwpx/generate";
 import { renderDoclistSection } from "@/lib/hwpx/owpml-table";
 import {
@@ -52,10 +52,7 @@ export async function POST(request: NextRequest) {
 
   // 인증 + 멤버십 검증 — service-role 은 RLS 우회하므로 SSR 쿠키 로그인 + user_organ
   // 소속을 확인해 타 기관 데이터 열람(IDOR)을 막는다. (income-ledger 동일)
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  const user = await getAppSessionUser();
   if (!user) {
     return errorResponse("UNAUTHORIZED", "로그인이 필요합니다.", 401);
   }

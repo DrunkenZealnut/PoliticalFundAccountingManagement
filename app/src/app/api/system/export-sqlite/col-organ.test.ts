@@ -24,10 +24,8 @@ vi.mock("@supabase/supabase-js", async () => {
   h.fake = createFakeSupabase();
   return { createClient: vi.fn(() => h.fake.client) };
 });
-vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServer: vi.fn(async () => ({
-    auth: { getUser: async () => ({ data: { user: h.user }, error: null }) },
-  })),
+vi.mock("@/lib/app-auth/server", () => ({
+  getAppSessionUser: vi.fn(async () => h.user),
 }));
 
 import { GET, stripAppOnlyColOrganColumns } from "./route";

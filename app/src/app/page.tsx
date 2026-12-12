@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowser } from "@/lib/supabase/client";
+import { fetchAppUser } from "@/lib/app-auth/client";
 import { useAuth } from "@/stores/auth";
 
 /**
@@ -25,12 +26,12 @@ export default function HomePage() {
       let sessionUser = null;
       try {
         const result = await Promise.race([
-          supabase.auth.getUser(),
+          fetchAppUser(),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error("timeout")), 3000)
           ),
         ]);
-        sessionUser = result.data?.user ?? null;
+        sessionUser = result;
       } catch {
         // Timeout or error — treat as not logged in
         router.replace("/login");

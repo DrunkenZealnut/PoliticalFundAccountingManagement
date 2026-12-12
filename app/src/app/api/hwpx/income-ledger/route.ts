@@ -14,7 +14,7 @@ import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/servic
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import JSZip from "jszip";
-import { createSupabaseServer } from "@/lib/supabase/server";
+import { getAppSessionUser } from "@/lib/app-auth/server";
 import { repackageSection } from "@/lib/hwpx/generate";
 import {
   buildIncomeLedgerModel,
@@ -56,10 +56,7 @@ export async function POST(request: NextRequest) {
   // 인증 + 멤버십 검증 — service-role 은 RLS 를 우회하므로, SSR 쿠키의 로그인
   // 사용자 + user_organ 소속을 확인해야 타 기관 데이터 열람(IDOR)을 막는다.
   // (/api/organ 과 동일한 가드)
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  const user = await getAppSessionUser();
   if (!user) {
     return errorResponse("UNAUTHORIZED", "로그인이 필요합니다.", 401);
   }

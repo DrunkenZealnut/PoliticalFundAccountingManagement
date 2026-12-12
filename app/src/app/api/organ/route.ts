@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
-import { createSupabaseServer } from "@/lib/supabase/server";
+import { getAppSessionUser } from "@/lib/app-auth/server";
 import { EVIDENCE_BUCKET } from "@/lib/evidence/storage-path";
 
 /**
@@ -41,10 +41,7 @@ export async function POST(request: NextRequest) {
   }
 
   // 1) 인증 사용자 확인 (SSR 쿠키)
-  const server = await createSupabaseServer();
-  const {
-    data: { user },
-  } = await server.auth.getUser();
+  const user = await getAppSessionUser();
   if (!user) {
     return NextResponse.json({ error: "로그인이 필요합니다" }, { status: 401 });
   }
