@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
+import { collectCustIds, selectOrgScopedCustomers } from "@/lib/api/customer-scope";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -22,6 +23,7 @@ import { fillExportSortNumbers } from "@/lib/accounting/acc-book-sort";
 import { buildAdjustedAccBook } from "@/lib/accounting/adjusted-ledger";
 import { ParityError, ParityErrors } from "@/lib/accounting/parity-errors";
 import {
+  PFUND2_ANONYMOUS_CUSTOMER_ID,
   PFUND2_ENSURE_ANONYMOUS_CUSTOMER_SQL,
   pfund2DownloadFilename,
   nowRestoreTimestamp,
@@ -29,11 +31,7 @@ import {
   type RestoreTimestamp,
 } from "@/lib/accounting/pfund2-constants";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 // Column name mapping: PostgreSQL snake_case → SQLite UPPER_CASE
 const COL_MAP: Record<string, string> = {
@@ -554,6 +552,24 @@ export function stripAppOnlyOpinionColumns(
 }
 
 /**
+ * 서버 col_organ 에만 있는 칼럼. 서버의 PK 는 자동 채번 `id`(scripts/002)지만 공식 COL_ORGAN 은
+ * PK 가 ORG_ID 이고 ID 칼럼이 없다. fetch 가 `SELECT *`라 id 가 따라오고, insertRows 가 이를
+ * 대문자화(ID)해 INSERT 하면 "table COL_ORGAN has no column named ID"로 export 전체가 실패한다
+ * (ACC_BOOK·OPINION 의 앱 전용 칼럼과 같은 종류). → export 직전에 뺀다.
+ */
+const APP_ONLY_COL_ORGAN_COLUMNS = ["id"] as const;
+
+/** 앱 전용 칼럼 제거(공식 COL_ORGAN 포맷 정렬). 뺄 것이 없으면 원본 참조를 그대로 돌려준다. */
+export function stripAppOnlyColOrganColumns(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!APP_ONLY_COL_ORGAN_COLUMNS.some((c) => c in row)) return row;
+  const rest = { ...row };
+  for (const c of APP_ONLY_COL_ORGAN_COLUMNS) delete rest[c];
+  return rest;
+}
+
+/**
  * export용 (계정×과목) 분할 — 재조정 SSOT `buildAdjustedAccBook` 재사용.
  * acc_book(데이터)은 실거래 원본 그대로, 보고자료(.db)에서만 분할(메모리, DB write 없음).
  * 비후보자 무변경. 추적 컬럼은 이후 stripAppOnlyAccBookColumns 가 제거.
@@ -582,7 +598,9 @@ export function splitOfficialReceiptNo(
 
 /**
  * data1/data2 export용 CUSTOMER 선정 — 거래(ACC_BOOK/ACC_BOOK_BAK)가 실제 참조하는
- * cust_id 집합으로 필터한다.
+ * cust_id 집합으로 필터한다. 넘겨받는 customers 는 이미 범위가 좁혀진 목록
+ * (그 기관 거래처 + 실장부가 참조하는 거래처, `fetchScopedCustomers`)이어야 한다 — 이 함수는
+ * 그 안에서 고르기만 하므로 백업행의 참조가 범위 밖 거래처를 끌어오지 못한다.
  *
  * 기존 org_id 필터(`org_id === targetExportOrgId`)는 거래가 참조하는 org_id=NULL(공유)·
  * 타 org 거래처를 빠뜨려 ACC_BOOK이 `ACC_BOOK_FK3 REFERENCES CUSTOMER`를 못 채우는 FK
@@ -607,6 +625,43 @@ export function selectReferencedCustomers(
   });
 }
 
+/**
+ * 변경이력(ACC_BOOK_BAK) 행이 내보내는 거래처 밖을 가리키면 표준 익명(-999)으로 돌린다.
+ * 그 거래처를 파일에 싣지 않으면서도 이력 행은 남기고, 가리키는 거래처가 없는 행(고아)도 만들지 않는다.
+ */
+export function anonymizeOutOfScopeBakCustomers(
+  bakRows: Record<string, unknown>[],
+  exportedCustIds: ReadonlySet<number>,
+): Record<string, unknown>[] {
+  return bakRows.map((r) => {
+    const id = Number(r.cust_id);
+    if (id === PFUND2_ANONYMOUS_CUSTOMER_ID || exportedCustIds.has(id)) return r;
+    return { ...r, cust_id: PFUND2_ANONYMOUS_CUSTOMER_ID };
+  });
+}
+
+/**
+ * 내보낼 전송 이력(ACCBOOKSEND) — 그 기관의 **실제 거래 번호**에 딸린 것 가운데 내보내는 거래의 것만.
+ *
+ * 내보내는 ACC_BOOK 에는 분할로 생긴 행이 있고 그 번호는 파일 안에서만 쓰는 임시 번호
+ * (기존 최대 +1…)다. 임시 번호는 서버에서 다른 기관의 실제 거래 번호와 겹칠 수 있으므로
+ * 전송 이력을 내보내는 번호 전체로 고르면 남의 이력이 섞인다 → 실제 번호(rawAccBook)로만 고른다.
+ */
+export function selectOrgAccBookSend(
+  sendRows: Record<string, unknown>[],
+  rawAccBook: Record<string, unknown>[],
+  exportedAccBook: Record<string, unknown>[],
+): Record<string, unknown>[] {
+  const ids = (rows: Record<string, unknown>[]) =>
+    new Set(rows.map((r) => Number(r.acc_book_id)).filter((id) => Number.isFinite(id)));
+  const realIds = ids(rawAccBook);
+  const exportedIds = ids(exportedAccBook);
+  return sendRows.filter((r) => {
+    const id = Number(r.acc_book_id);
+    return realIds.has(id) && exportedIds.has(id);
+  });
+}
+
 async function fetchTable(
   table: string,
   orgFilter?: { col: string; orgId: number },
@@ -626,6 +681,57 @@ async function fetchTable(
   const { data, error } = await query.limit(100000);
   if (error) throw new Error(`${table}: ${error.message}`);
   return data || [];
+}
+
+/** id 목록으로 행을 읽는다(URL 길이 제한을 피하려 청크로 나눔). */
+async function fetchByIds(table: string, col: string, ids: number[]) {
+  const CHUNK = 300;
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("*")
+      .in(col, ids.slice(i, i + CHUNK))
+      .limit(100000);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...((data || []) as Record<string, unknown>[]));
+  }
+  return out;
+}
+
+/**
+ * 그 기관 **실장부(ACC_BOOK)** 가 참조하는 cust_id — 거래를 싣지 않는 master 모드용.
+ * 변경이력(ACC_BOOK_BAK)의 참조는 세지 않는다(아래 `fetchScopedCustomers` 참고).
+ */
+async function fetchOrgBookCustRefs(orgId: number) {
+  const { data, error } = await supabase
+    .from("acc_book")
+    .select("cust_id")
+    .eq("org_id", orgId)
+    .limit(100000);
+  if (error) throw new Error(`acc_book: ${error.message}`);
+  return (data || []) as Record<string, unknown>[];
+}
+
+/**
+ * 내보낼 거래처·주소를 읽는다 — 그 기관 거래처와 그 기관 **실장부(ACC_BOOK)** 가 참조하는 거래처만.
+ * 다른 기관의 거래처·주소는 조회하지 않는다. 실장부가 참조하는 기관 미지정·타 기관 거래처는
+ * 포함해 FK 고아(윈도우 프로그램의 수입·지출부 행 누락)를 만들지 않는다.
+ *
+ * 변경이력(ACC_BOOK_BAK)의 cust_id 는 참조 근거로 쓰지 않는다. 이력 행은 거래·거래처에 FK 가
+ * 없는 스냅샷이라 그 번호가 가리키는 거래처가 이 기관의 것이라는 보장이 없다. 범위 밖 거래처를
+ * 가리키는 이력 행은 `anonymizeOutOfScopeBakCustomers` 가 표준 익명으로 돌려 내보낸다.
+ */
+async function fetchScopedCustomers(orgId: number, referencedCustIds: ReadonlySet<number>) {
+  const own = (await fetchTable("customer", { col: "org_id", orgId })) as Record<string, unknown>[];
+  const ownIds = collectCustIds(own);
+  const missing = [...referencedCustIds].filter((id) => !ownIds.has(id));
+  const referenced = await fetchByIds("customer", "cust_id", missing);
+  const customer = selectOrgScopedCustomers([...own, ...referenced], orgId, referencedCustIds).sort(
+    (a, b) => Number(a.cust_id) - Number(b.cust_id),
+  );
+  const customerAddr = await fetchByIds("customer_addr", "cust_id", [...collectCustIds(customer)]);
+  return { customer, customerAddr };
 }
 
 function insertRows(
@@ -651,6 +757,10 @@ function insertRows(
 }
 
 export async function GET(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const orgId = request.nextUrl.searchParams.get("orgId");
   const orgName = request.nextUrl.searchParams.get("orgName") || "data";
   const candUseridParam = request.nextUrl.searchParams.get("candUserid");
@@ -786,16 +896,13 @@ export async function GET(request: NextRequest) {
     db.run(SQLITE_DDL);
 
     // Fetch all data from Supabase
-    const [organList, customer, customerAddr, accBook, accBookBak, accBookSend,
+    const [organList, accBook, accBookBak,
       estate, opinion, codeset, codevalue, accRel, sumRept, colOrgan, alarm,
     ] = await Promise.all([
       fetchTable("organ", { col: "org_id", orgId: numOrgId }),
-      fetchTable("customer"),
-      fetchTable("customer_addr"),
       // master 모드: 거래 테이블 빈 배열. full/year 모드: 정상 fetch.
       isMasterMode ? Promise.resolve([]) : fetchTable("acc_book", { col: "org_id", orgId: numOrgId }, yearFilter),
       isMasterMode ? Promise.resolve([]) : fetchTable("acc_book_bak", { col: "org_id", orgId: numOrgId }, yearFilter),
-      isMasterMode ? Promise.resolve([]) : fetchTable("accbooksend"),
       isMasterMode ? Promise.resolve([]) : fetchTable("estate", { col: "org_id", orgId: numOrgId }),
       isMasterMode ? Promise.resolve([]) : fetchTable("opinion", { col: "org_id", orgId: numOrgId }),
       fetchTable("codeset"),
@@ -811,6 +918,21 @@ export async function GET(request: NextRequest) {
       db.close();
       return NextResponse.json({ error: "organ not found" }, { status: 404 });
     }
+
+    // 전송 이력: org_id 컬럼이 없는 테이블이라 그 기관의 실제 거래 번호로만 읽는다(전 기관 조회 금지).
+    const accBookSend = await fetchByIds(
+      "accbooksend",
+      "acc_book_id",
+      (accBook as Record<string, unknown>[]).map((r) => Number(r.acc_book_id)),
+    );
+
+    // 거래처·주소: 그 기관 것 + 그 기관 실장부(ACC_BOOK)가 참조하는 것만 읽는다(전 기관 조회 금지).
+    //   변경이력(ACC_BOOK_BAK)의 참조는 근거로 쓰지 않는다(fetchScopedCustomers 주석).
+    //   master 모드는 거래를 싣지 않지만, 실장부가 참조하는 거래처는 빠지지 않게 참조 id 만 따로 읽는다.
+    const referencedCustIds = collectCustIds(
+      isMasterMode ? await fetchOrgBookCustRefs(numOrgId) : (accBook as Record<string, unknown>[]),
+    );
+    const { customer, customerAddr } = await fetchScopedCustomers(numOrgId, referencedCustIds);
     const supabaseOrgan = organList[0] as SupabaseOrgan;
 
     // Build ORGAN export rows + org_id remap (supports 후보자+후원회 pair)
@@ -902,23 +1024,26 @@ export async function GET(request: NextRequest) {
       ).map(stripAppOnlyAccBookColumns),
       exportCodeNames,
     ).map(splitOfficialReceiptNo);
-    const finalAccBookBak = fillExportReceiptNumbers(
+    const scopedAccBookBak = fillExportReceiptNumbers(
       fillExportSortNumbers(
         filterByExportOrgId(remapOrgId(accBookBak, orgIdMap)).map(normalizeOfficialExpenseRow),
       ).map(stripAppOnlyAccBookColumns),
       exportCodeNames,
     ).map(splitOfficialReceiptNo);
 
-    // Customer — data1/data2 모드는 "거래(ACC_BOOK/ACC_BOOK_BAK)가 참조하는 cust_id"로 선정한다.
-    //   org_id 필터는 org_id=NULL(공유)·타 org 참조 거래처를 빠뜨려 FK 고아→수입지출부 누락을
+    // Customer — full/master 는 "그 기관 거래처 + 실장부가 참조하는 거래처"(위 fetchScopedCustomers)다.
+    //   data1/data2/restore 모드는 그 범위 안에서 "거래(ACC_BOOK/ACC_BOOK_BAK)가 참조하는 cust_id"로
+    //   고른다. org_id 필터는 org_id=NULL(공유)·타 org 참조 거래처를 빠뜨려 FK 고아→수입지출부 누락을
     //   유발하므로 참조 기준으로 교체. 익명(-999)은 ENSURE_ANONYMOUS로 별도 보장.
     // org_id는 PFund2 CUSTOMER DDL에 없으므로 insert 전 제거 (011 마이그레이션 대응).
     const remappedCustomer = remapOrgId(customer, orgIdMap);
     const exportCustomer =
       targetExportOrgId === null
         ? remappedCustomer
-        : selectReferencedCustomers(remappedCustomer, finalAccBook, finalAccBookBak);
+        : selectReferencedCustomers(remappedCustomer, finalAccBook, scopedAccBookBak);
     const exportCustIds = new Set(exportCustomer.map((c) => Number(c.cust_id)));
+    // 변경이력이 범위 밖 거래처를 가리키면 그 거래처를 싣지 않고 이력 행만 표준 익명으로 돌린다.
+    const finalAccBookBak = anonymizeOutOfScopeBakCustomers(scopedAccBookBak, exportCustIds);
     insertRows(
       db,
       "CUSTOMER",
@@ -945,14 +1070,12 @@ export async function GET(request: NextRequest) {
     insertRows(db, "ACC_BOOK", finalAccBook);
     insertRows(db, "ACC_BOOK_BAK", finalAccBookBak);
 
-    // ACCBOOKSEND: 실제 export된 ACC_BOOK 행의 acc_book_id에 속하는 것만
-    const myAccBookIds = new Set(
-      finalAccBook.map((r) => Number(r.acc_book_id ?? -1)),
+    // ACCBOOKSEND: 그 기관의 실제 거래 번호에 딸린 것 가운데 내보내는 거래의 것만(selectOrgAccBookSend).
+    insertRows(
+      db,
+      "ACCBOOKSEND",
+      selectOrgAccBookSend(accBookSend, accBook as Record<string, unknown>[], finalAccBook),
     );
-    const filteredAccBookSend = (accBookSend as Record<string, unknown>[]).filter((r) =>
-      myAccBookIds.has(Number(r.acc_book_id ?? -1)),
-    );
-    insertRows(db, "ACCBOOKSEND", filteredAccBookSend);
 
     // ESTATE/OPINION: ORGAN(ORG_ID) FK·PK 매핑 일관성 위해 data1/data2면 필터.
     insertRows(db, "ESTATE", filterByExportOrgId(remapOrgId(estate, orgIdMap)));
@@ -975,7 +1098,7 @@ export async function GET(request: NextRequest) {
       seenColOrganIds.add(oid);
       return true;
     });
-    insertRows(db, "COL_ORGAN", dedupedColOrgan);
+    insertRows(db, "COL_ORGAN", dedupedColOrgan.map(stripAppOnlyColOrganColumns));
 
     // ALARM: PK = (YEAR, ORG_ID, CHK_YN). 사용자 환경에서 중복 행이 발견됨.
     // remap 후 (YEAR, ORG_ID, CHK_YN) 조합 dedup으로 PK 충돌 완전 차단.

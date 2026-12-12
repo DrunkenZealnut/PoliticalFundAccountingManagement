@@ -14,6 +14,9 @@
 /** 클라이언트가 "거래처 없음"으로 보내는 PFund2 호환 센티널. */
 export const ANONYMOUS_CUST_ID_SENTINEL = -999;
 
+/** 공용 익명 거래처를 만들 때 쓰는 거래처 구분코드(codevalue.cv_id). */
+export const ANONYMOUS_CUST_SEC_CD = 63;
+
 /** 이 cust_id 값이면 익명 거래처로 치환해야 하는가 (-999/0/null/undefined). */
 export function needsAnonymousResolve(custId: unknown): boolean {
   if (custId === null || custId === undefined) return true;
@@ -68,7 +71,7 @@ export async function resolveAnonymousCustId(client: AnonymousCustomerClient): P
 
   const { data: created, error: insErr } = await client
     .from("customer")
-    .insert({ cust_sec_cd: 63, name: "익명", reg_num: "9999" })
+    .insert({ cust_sec_cd: ANONYMOUS_CUST_SEC_CD, name: "익명", reg_num: "9999" })
     .select("cust_id")
     .single();
   if (insErr || !created) throw new Error(`익명 거래처 생성 실패: ${insErr?.message ?? "no data"}`);

@@ -14,7 +14,7 @@
  *   22-4 buildIncomeLedgerModel → renderIncomeLedgerSection(표 행 복제)
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createSupabaseServer } from "@/lib/supabase/server";
@@ -42,11 +42,7 @@ import {
 import type { Shortfall } from "@/lib/accounting/fund-realloc";
 import { logShortfalls, shortfallHeaders } from "@/lib/accounting/shortfall-surface";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 /** 지원 서식 → 채움 템플릿. */
 const TEMPLATES: Record<string, string> = {
@@ -67,6 +63,10 @@ function errorResponse(code: string, message: string, status: number, extra?: ob
 }
 
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   let body: { orgId?: unknown; formId?: unknown };
   try {
     body = (await request.json()) as { orgId?: unknown; formId?: unknown };

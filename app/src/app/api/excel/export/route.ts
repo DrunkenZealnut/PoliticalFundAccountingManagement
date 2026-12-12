@@ -1,17 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
 } from "@/lib/api/require-org-membership";
 import { RECEIPT_OMITTED_LABEL } from "@/lib/accounting/receipt-no";
+import { collectCustIds, isCustomerReadable } from "@/lib/api/customer-scope";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 // Code name cache
 let codeCache: Record<number, string> | null = null;
@@ -239,9 +236,50 @@ function generateLedgerBook(
 }
 
 /* ------------------------------------------------------------------ */
+/*  거래처 범위                                                         */
+/* ------------------------------------------------------------------ */
+/** 장부 행들이 참조하는 거래처 중 요청자가 볼 수 있는 것만 cust_id → 상세로 돌려준다. */
+async function loadReadableCustomers(
+  bookRows: Record<string, unknown>[],
+  orgId: number,
+  userId: string,
+): Promise<Map<number, Record<string, unknown>>> {
+  const out = new Map<number, Record<string, unknown>>();
+  const custIds = [...collectCustIds(bookRows)];
+  if (custIds.length === 0) return out;
+
+  // 요청자가 소속된 기관(다른 기관 거래처라도 본인 소속이면 본다).
+  const { data: memberships, error: memErr } = await supabase
+    .from("user_organ")
+    .select("org_id")
+    .eq("user_id", userId);
+  if (memErr) throw new Error(memErr.message);
+  const memberOrgIds = new Set<number>(
+    (memberships ?? []).map((m) => Number((m as { org_id: number }).org_id)),
+  );
+
+  const CHUNK = 300;
+  for (let i = 0; i < custIds.length; i += CHUNK) {
+    const { data, error } = await supabase
+      .from("customer")
+      .select("cust_id, org_id, name, reg_num, addr, job, tel")
+      .in("cust_id", custIds.slice(i, i + CHUNK));
+    if (error) throw new Error(error.message);
+    for (const c of (data ?? []) as Record<string, unknown>[]) {
+      if (isCustomerReadable(c, orgId, memberOrgIds)) out.set(Number(c.cust_id), c);
+    }
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
 /*  GET handler                                                        */
 /* ------------------------------------------------------------------ */
 export async function GET(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const orgId = request.nextUrl.searchParams.get("orgId");
   const type = request.nextUrl.searchParams.get("type"); // income or expense
   const accSecCd = request.nextUrl.searchParams.get("accSecCd");
@@ -262,21 +300,39 @@ export async function GET(request: NextRequest) {
 
   const incmSecCd = type === "expense" ? 2 : 1;
 
-  // Build query
+  // Build query — 거래처는 조인으로 바로 싣지 않고 아래에서 범위를 확인한 뒤 붙인다.
   let query = supabase
     .from("acc_book")
-    .select("*, customer:cust_id(name, reg_num, addr, job, tel)")
-    .eq("org_id", Number(orgId))
+    .select("*")
+    .eq("org_id", auth.orgId)
     .eq("incm_sec_cd", incmSecCd);
 
   if (accSecCd) query = query.eq("acc_sec_cd", Number(accSecCd));
   if (itemSecCd) query = query.eq("item_sec_cd", Number(itemSecCd));
 
-  const { data: records } = await query.order("acc_date").order("acc_sort_num").order("acc_book_id");
+  const { data: bookRows } = await query.order("acc_date").order("acc_sort_num").order("acc_book_id");
 
-  if (!records || records.length === 0) {
+  if (!bookRows || bookRows.length === 0) {
     return NextResponse.json({ error: "No data" }, { status: 404 });
   }
+
+  // 장부의 cust_id 를 따라 거래처 상세를 읽되, 요청자가 볼 수 있는 범위만 싣는다
+  // (그 기관 거래처 · 기관 미지정[공용 익명 포함] · 요청자가 소속된 기관의 거래처).
+  // 범위 밖 거래처는 장부에 연결돼 있어도 상세(성명·번호·주소·직업·전화)를 비운다.
+  let customerById: Map<number, Record<string, unknown>>;
+  try {
+    customerById = await loadReadableCustomers(
+      bookRows as Record<string, unknown>[],
+      auth.orgId,
+      auth.userId,
+    );
+  } catch {
+    return NextResponse.json({ error: "거래처 조회 중 오류" }, { status: 500 });
+  }
+  const records = (bookRows as Record<string, unknown>[]).map((r) => ({
+    ...r,
+    customer: customerById.get(Number(r.cust_id)) ?? null,
+  }));
 
   const itemName = itemSecCd ? codes[Number(itemSecCd)] || "전체" : "전체";
   const isExpense = type === "expense";
@@ -284,7 +340,7 @@ export async function GET(request: NextRequest) {
   const workbook = new ExcelJS.Workbook();
   generateLedgerBook(
     workbook,
-    records as Record<string, unknown>[],
+    records,
     organ as { org_name: string; acct_name: string } | null,
     itemName,
     isExpense,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   tryResolveAccountCodes,
   type CodeValueLike,
@@ -16,12 +16,9 @@ import {
   requireOrgMembership,
   type MembershipQueryClient,
 } from "@/lib/api/require-org-membership";
+import { isCustomerLinkAllowed } from "@/lib/api/customer-scope";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 // resolveAnonymousCustId 는 단위 테스트용 narrow 인터페이스(AnonymousCustomerClient)를
 // 받는다. supabase-js 의 깊은 제네릭 체인을 이 인터페이스에 직접 구조적 매칭하면
@@ -30,7 +27,7 @@ const anonClient = supabase as unknown as AnonymousCustomerClient;
 const membershipClient = supabase as unknown as MembershipQueryClient;
 
 // POST action별 대상 org 를 확정한 뒤 호출자 소속을 검증한다(IDOR 방어).
-// org_id 가 본문에 없는 update/delete 는 acc_book_id/ids 로 기존 행 org 를 역조회한다.
+// update/delete 는 본문의 org_id 를 믿지 않고 acc_book_id/ids 로 기존 행 org 를 역조회한다.
 async function authorizeAccBook(
   action: string,
   payload: Record<string, unknown>,
@@ -40,15 +37,37 @@ async function authorizeAccBook(
   if (action === "insert" || action === "backup") {
     rawOrgId = (payload.data as Record<string, unknown> | undefined)?.org_id;
   } else if (action === "update") {
-    const data0 = payload.data as Record<string, unknown> | undefined;
-    rawOrgId = data0?.org_id;
-    if (rawOrgId == null && payload.acc_book_id != null) {
-      const { data: ex } = await supabase
-        .from("acc_book")
-        .select("org_id")
-        .eq("acc_book_id", payload.acc_book_id)
-        .maybeSingle();
-      rawOrgId = (ex as { org_id?: number } | null)?.org_id ?? null;
+    // 수정 대상 행이 실제로 속한 org 로 판정한다. 본문의 org_id 는 판정에 쓰지 않는다.
+    const accBookId = Number(payload.acc_book_id);
+    if (!Number.isInteger(accBookId) || accBookId <= 0) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: "acc_book_id 가 필요합니다" }, { status: 400 }),
+      };
+    }
+    if (payload.data == null || typeof payload.data !== "object" || Array.isArray(payload.data)) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: "수정할 data 가 필요합니다" }, { status: 400 }),
+      };
+    }
+    const { data: ex, error: exErr } = await supabase
+      .from("acc_book")
+      .select("org_id")
+      .eq("acc_book_id", accBookId)
+      .maybeSingle();
+    if (exErr) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: "수정 대상 조회 중 오류" }, { status: 500 }),
+      };
+    }
+    rawOrgId = (ex as { org_id?: number } | null)?.org_id ?? null;
+    if (rawOrgId == null) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: "수정할 거래를 찾을 수 없습니다" }, { status: 404 }),
+      };
     }
   } else if (action === "batch_receipt") {
     rawOrgId = payload.orgId;
@@ -112,6 +131,37 @@ async function authorizeAccBook(
   return { ok: true, orgId: auth.orgId };
 }
 
+// 장부에 연결하려는 거래처가 이 기관 범위인지 검사한다(쓰기 가드).
+// 허용: 그 기관 거래처 · 공용 익명 · 그 기관 장부가 이미 참조하는 거래처(옛 자료 유지).
+// 통과하면 null, 아니면 응답을 돌려준다.
+async function checkCustomerLink(orgId: number, rawCustId: unknown): Promise<NextResponse | null> {
+  const custId = Number(rawCustId);
+  if (!Number.isInteger(custId)) {
+    return NextResponse.json({ error: "유효한 cust_id 가 필요합니다" }, { status: 400 });
+  }
+  const { data: cust, error: custErr } = await supabase
+    .from("customer")
+    .select("cust_id, org_id, name")
+    .eq("cust_id", custId)
+    .maybeSingle();
+  if (custErr) return NextResponse.json({ error: "거래처 조회 중 오류" }, { status: 500 });
+  if (!cust) return NextResponse.json({ error: "거래처를 찾을 수 없습니다" }, { status: 400 });
+
+  // 그 기관 것·공용 익명이면 추가 조회 없이 통과.
+  if (isCustomerLinkAllowed(cust, orgId, false)) return null;
+
+  const { data: linked, error: linkErr } = await supabase
+    .from("acc_book")
+    .select("acc_book_id")
+    .eq("org_id", orgId)
+    .eq("cust_id", custId)
+    .limit(1);
+  if (linkErr) return NextResponse.json({ error: "거래처 조회 중 오류" }, { status: 500 });
+  if (isCustomerLinkAllowed(cust, orgId, (linked ?? []).length > 0)) return null;
+
+  return NextResponse.json({ error: "이 사용기관의 거래처가 아닙니다" }, { status: 403 });
+}
+
 // 거래일 ↔ 회계기간 검증 (year-data-separation 가드). org 회계기간 조회 + 표준 에러.
 async function fetchOrgPeriod(orgId: number): Promise<OrgPeriod | null> {
   const { data } = await supabase
@@ -166,6 +216,10 @@ function settledPeriodBody(orgId: number, accDate: string, from: string, to: str
 }
 
 export async function GET(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const orgIdParam = request.nextUrl.searchParams.get("orgId");
   const incmSecCd = request.nextUrl.searchParams.get("incmSecCd");
 
@@ -255,6 +309,10 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   const body = await request.json();
   const { action, ...payload } = body;
 
@@ -302,6 +360,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: String(e) }, { status: 500 });
       }
     }
+    // 연결하려는 거래처가 이 기관 범위인지 확인.
+    const custDenied = await checkCustomerLink(authOrgId, data0.cust_id);
+    if (custDenied) return custDenied;
     const { data, error } = await supabase.from("acc_book").insert(data0).select().single();
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json(data);
@@ -342,7 +403,19 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: String(e) }, { status: 500 });
       }
     }
-    const { error } = await supabase.from("acc_book").update(data0).eq("acc_book_id", payload.acc_book_id);
+    if ("cust_id" in data0) {
+      const custDenied = await checkCustomerLink(authOrgId, data0.cust_id);
+      if (custDenied) return custDenied;
+    }
+    // 행의 소속 기관·식별자는 수정 대상이 아니다 — 본문에 실려 와도 버린다.
+    delete data0.org_id;
+    delete data0.acc_book_id;
+    // 검증된 org 로 스코프를 걸어, 가드와 수정 사이에 대상이 바뀌어도 남의 행을 건드리지 않는다.
+    const { error } = await supabase
+      .from("acc_book")
+      .update(data0)
+      .eq("acc_book_id", Number(payload.acc_book_id))
+      .eq("org_id", authOrgId);
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ success: true });
   }
@@ -413,7 +486,11 @@ export async function POST(request: NextRequest) {
     // 단일 사용자 일괄작업이라 동시성 위험은 낮아 RPC 트랜잭션은 도입하지 않음.
     const results = await Promise.all(
       assignments.map((a) =>
-        supabase.from("acc_book").update({ rcp_no: a.rcp_no, rcp_no2: a.rcp_no2 }).eq("acc_book_id", a.acc_book_id),
+        supabase
+          .from("acc_book")
+          .update({ rcp_no: a.rcp_no, rcp_no2: a.rcp_no2 })
+          .eq("acc_book_id", a.acc_book_id)
+          .eq("org_id", authOrgId),
       ),
     );
     const failed = results.filter((r) => r.error);

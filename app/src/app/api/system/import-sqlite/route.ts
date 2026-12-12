@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import {
   requireOrgMembership,
   type MembershipQueryClient,
@@ -7,12 +7,7 @@ import {
 import initSqlJs from "sql.js";
 import path from "path";
 import { readFileSync } from "fs";
-import {
-  parseOrganImport,
-  type ExportOrganRow,
-  SUPPORTER_SEC_CDS,
-  CANDIDATE_SEC_CDS,
-} from "@/lib/accounting/organ-pair";
+import { parseOrganImport, type ExportOrganRow } from "@/lib/accounting/organ-pair";
 import { ParityError, ParityErrors } from "@/lib/accounting/parity-errors";
 import { computeBalances } from "@/lib/accounting/settlement-calc";
 import {
@@ -20,14 +15,26 @@ import {
   bulkInsert,
   bulkUpsert,
 } from "@/lib/accounting/import-helpers";
+import {
+  resolveAnonymousCustId,
+  type AnonymousCustomerClient,
+} from "@/app/api/acc-book/anonymous-customer";
+import {
+  checkRestoreBlockers,
+  describeBlockers,
+  hasBlockers,
+  isAnonymousFileCustomer,
+  pickOrganRows,
+  type CodeLookupClient,
+  type RestoreSource,
+} from "./restore-preflight";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
+/** 전 기관 공용 참조 테이블 — 자료복구(import)가 쓰거나 지우지 않는다. */
+const SHARED_REFERENCE_TABLES = ["CODESET", "CODEVALUE", "ACC_REL"] as const;
 const SQLITE_MAGIC = Buffer.from("SQLite format 3\0", "utf-8");
 
 function isValidSqliteHeader(buffer: ArrayBuffer): boolean {
@@ -170,6 +177,10 @@ function readSqliteTable(
 }
 
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   try {
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
@@ -223,6 +234,55 @@ export async function POST(request: NextRequest) {
     }
     const existingTables = new Set(tablesResult[0].values.map((r) => String(r[0])));
 
+    // 거래·거래처·재산을 새로 싣는 것은 전체 교체(overwrite)뿐이다(아래 STEP 1 설명 참조).
+    const replaceOrgData = conflictPolicy === "overwrite";
+
+    // ──────────────────────────────────────────────────────
+    // 사전 검사 — 아무것도 지우거나 쓰기 전에 한다.
+    // 복구는 공용 코드표를 쓰지 않으므로(STEP 2) 파일이 쓰는 코드가 서버 코드표에 없으면 기관·
+    // 거래처·재산 행이 FK 로 거부되고(거래처가 빠지면 그 거래는 익명으로 바뀐다) 거래의 계정·과목은
+    // 알아볼 수 없는 코드로 들어간다. 또 익명 거래처 행에 실린 내용은 공용 익명으로 이으면서
+    // 사라진다. 이런 파일은 시작하지 않고 422 로 알린다(restore-preflight.ts).
+    // ──────────────────────────────────────────────────────
+    const readIfPresent = (table: string) =>
+      existingTables.has(table) ? readSqliteTable(db, table) : [];
+    const source: RestoreSource = {
+      organ: readIfPresent("ORGAN"),
+      customer: readIfPresent("CUSTOMER"),
+      customerAddr: readIfPresent("CUSTOMER_ADDR"),
+      accBook: readIfPresent("ACC_BOOK"),
+      estate: readIfPresent("ESTATE"),
+      codevalue: readIfPresent("CODEVALUE"),
+    };
+    let sharedAnonymous: Record<string, unknown> | null = null;
+    let sharedAnonymousAddr: Record<string, unknown>[] = [];
+    if (replaceOrgData) {
+      const { data: anonRows, error: anonErr } = await supabase
+        .from("customer")
+        .select("cust_id, reg_num, job, tel, post, addr, addr_detail, fax, bigo")
+        .eq("name", "익명")
+        .is("org_id", null)
+        .order("cust_id", { ascending: true })
+        .limit(1);
+      if (anonErr) throw new Error(`익명 거래처 조회 실패: ${anonErr.message}`);
+      sharedAnonymous = anonRows?.[0] ?? null;
+      // 공용 익명의 주소 이력은 복구가 지우지 않는다 — 파일의 익명 행에 실린 이력이 여기 이미
+      // 같은 내용으로 있으면 사라지는 것이 없으므로 막지 않는다.
+      if (sharedAnonymous && source.customerAddr.length > 0) {
+        const { data: addrRows, error: addrErr } = await supabase
+          .from("customer_addr")
+          .select("cust_seq, reg_date, tel, post, addr, addr_detail")
+          .eq("cust_id", sharedAnonymous.cust_id as number);
+        if (addrErr) throw new Error(`익명 거래처 주소 이력 조회 실패: ${addrErr.message}`);
+        sharedAnonymousAddr = addrRows ?? [];
+      }
+    }
+    const blockers = await checkRestoreBlockers(supabase as unknown as CodeLookupClient, source, {
+      replaceOrgData,
+      sharedAnonymous,
+      sharedAnonymousAddr,
+    });
+
     // ──────────────────────────────────────────────────────
     // DRY RUN: parseOrganImport로 후보자/후원회 페어 + 행 개수 미리보기만
     // ──────────────────────────────────────────────────────
@@ -267,12 +327,30 @@ export async function POST(request: NextRequest) {
             reg_num: c.organ.reg_num,
           })),
         },
-        warnings: organCandidates.conflictReason
-          ? [`organ_parse_warning: ${organCandidates.conflictReason}`]
-          : [],
+        // 미리보기에서도 같은 사전 검사 결과를 보여 준다(실제 복구는 이 상태로는 시작되지 않는다).
+        warnings: [
+          ...(organCandidates.conflictReason
+            ? [`organ_parse_warning: ${organCandidates.conflictReason}`]
+            : []),
+          ...describeBlockers(blockers),
+        ],
         errors: [],
       });
     }
+
+    if (hasBlockers(blockers)) {
+      db.close();
+      throw ParityErrors.restorePrecheckFailed(
+        ["복구를 시작하지 않았습니다. 기존 자료는 그대로입니다.", ...describeBlockers(blockers)].join("\n"),
+        { ...blockers },
+      );
+    }
+
+    // 공용 익명 정본(org_id NULL ∧ name='익명') — acc-book API 와 같은 헬퍼. 거래를 싣는 전체
+    // 교체에서만 필요하다. 없어서 만들어야 할 때 실패하면 지우기 전에 멈추도록 여기서 구한다.
+    const anonCustId: number = replaceOrgData
+      ? await resolveAnonymousCustId(supabase as unknown as AnonymousCustomerClient)
+      : 0;
 
     const report: Record<string, { imported: number; skipped: number; error?: string }> = {};
     const warnings: string[] = [];
@@ -281,7 +359,8 @@ export async function POST(request: NextRequest) {
     // ──────────────────────────────────────────────────────
     // STEP 1: conflictPolicy에 따라 기존 데이터 처리
     // - overwrite (기본): org 거래성 데이터(거래·거래처·재산·백업)를 삭제 후 재삽입 (full replace)
-    // - skip/merge: 거래성 데이터는 기존 유지(import 건너뜀), 참조코드·기관정보·의견만 갱신.
+    // - skip/merge: 거래성 데이터는 기존 유지(import 건너뜀), 기관정보·의견만 갱신.
+    //   (공용 참조코드 CODESET/CODEVALUE/ACC_REL 은 어느 정책에서도 건드리지 않는다 — STEP 2)
     //
     // ⚠️ BX4: CUSTOMER/ACC_BOOK/ESTATE 등은 identity PK 를 strip 하고 fresh insert 하므로
     //   PK 충돌이 원천적으로 없어(자연키 없음) skip/merge 여도 "중복 판정"이 불가능했다.
@@ -289,7 +368,6 @@ export async function POST(request: NextRequest) {
     //   skip/merge 는 거래성 테이블 import 자체를 건너뛰어 기존 자료를 보존한다(STEP 4~9 가드).
     //   거래 자료를 새로 불러오려면 overwrite(전체 교체)를 쓴다.
     // ──────────────────────────────────────────────────────
-    const replaceOrgData = conflictPolicy === "overwrite";
     if (replaceOrgData) {
       // S4: overwrite 는 **대상 org 만** 교체한다. customer_addr(cust_id만)·accbooksend(acc_book_id만)는
       //   org_id 컬럼이 없어 대상 org 의 참조 id 로 스코프한다. 과거 전역 삭제(gt 0)는 다기관 환경에서
@@ -301,72 +379,60 @@ export async function POST(request: NextRequest) {
         .from("acc_book").select("acc_book_id").eq("org_id", numOrgId);
       const orgAccBookIds = (orgAccBooks ?? []).map((a) => a.acc_book_id as number);
 
+      // 지우지 못한 기존 자료는 새 자료와 겹쳐 남는다(예: 다른 기관의 장부가 참조하는 거래처는
+      // FK 로 삭제가 거부된다) — 조용히 넘기지 않고 경고로 알린다.
+      const deleteFailures: string[] = [];
+      const deleted = async (label: string, query: PromiseLike<{ error: unknown }>) => {
+        const { error } = await query;
+        if (error && !deleteFailures.includes(label)) deleteFailures.push(label);
+      };
+
       // id 목록이 크면 URL 길이 제한을 피하려 청크로 삭제.
-      const deleteInChunks = async (table: string, col: string, ids: number[]) => {
+      const deleteInChunks = async (label: string, table: string, col: string, ids: number[]) => {
         const CHUNK = 500;
         for (let i = 0; i < ids.length; i += CHUNK) {
-          await supabase.from(table).delete().in(col, ids.slice(i, i + CHUNK));
+          await deleted(label, supabase.from(table).delete().in(col, ids.slice(i, i + CHUNK)));
         }
       };
 
       // accbooksend 는 acc_book 삭제 전에(참조 id 유효할 때) 먼저 지운다.
-      await deleteInChunks("accbooksend", "acc_book_id", orgAccBookIds);
-      await supabase.from("acc_book_bak").delete().eq("org_id", numOrgId);
-      await supabase.from("acc_book").delete().eq("org_id", numOrgId);
-      await supabase.from("estate").delete().eq("org_id", numOrgId);
-      await supabase.from("opinion").delete().eq("org_id", numOrgId);
+      await deleteInChunks("전송 이력", "accbooksend", "acc_book_id", orgAccBookIds);
+      await deleted("변경이력", supabase.from("acc_book_bak").delete().eq("org_id", numOrgId));
+      await deleted("거래", supabase.from("acc_book").delete().eq("org_id", numOrgId));
+      await deleted("재산", supabase.from("estate").delete().eq("org_id", numOrgId));
+      await deleted("의견", supabase.from("opinion").delete().eq("org_id", numOrgId));
       // customer_addr 는 customer 삭제 전에(cust_id 유효할 때) 먼저 지운다. 공유 익명(org_id NULL)은 유지.
-      await deleteInChunks("customer_addr", "cust_id", orgCustIds);
-      await supabase.from("customer").delete().eq("org_id", numOrgId);
+      await deleteInChunks("거래처 주소 이력", "customer_addr", "cust_id", orgCustIds);
+      await deleted("거래처", supabase.from("customer").delete().eq("org_id", numOrgId));
+      // 기관 행은 소속(user_organ) 등이 참조해 지워지지 않는다 — STEP 3 에서 내용만 갱신한다.
       await supabase.from("organ").delete().eq("org_id", numOrgId);
+
+      if (deleteFailures.length > 0) {
+        warnings.push(
+          `기존 자료 중 지우지 못한 것이 있습니다: ${deleteFailures.join(", ")}. ` +
+          `지우지 못한 행(예: 다른 기관의 장부가 쓰는 거래처)은 그대로 남아 복구한 자료와 함께 보입니다. ` +
+          `복구 결과를 확인하세요.`,
+        );
+      }
     } else {
       warnings.push(
         `conflictPolicy=${conflictPolicy}: 거래·거래처·재산·백업은 기존 자료를 유지합니다(import 안 함). ` +
-        `참조코드·기관정보·의견만 갱신됩니다. 거래 자료를 새로 불러오려면 '전체 교체(overwrite)'를 사용하세요.`,
+        `기관정보·의견만 갱신됩니다. 거래 자료를 새로 불러오려면 '전체 교체(overwrite)'를 사용하세요.`,
       );
     }
 
     // ──────────────────────────────────────────────────────
-    // STEP 2: Shared reference tables (upsert with natural PK)
-    // These have non-identity PKs (cs_id, cv_id, etc.)
+    // STEP 2: 공용 참조 테이블(CODESET / CODEVALUE / ACC_REL)은 복구하지 않는다.
+    // 이 셋은 org_id 가 없는 **전 기관 공용** 자료라 기관 단위 복구의 대상이 아니다.
+    // 업로드 파일의 내용은 읽기만 하고(건수 보고) 서버의 코드표는 그대로 둔다.
     // ──────────────────────────────────────────────────────
-
-    // CODESET
-    if (existingTables.has("CODESET")) {
-      const rows = readSqliteTable(db, "CODESET");
-      const r = await bulkUpsert(supabase, "codeset", rows, "cs_id");
-      report.CODESET = r;
-      totalImported += r.imported;
-    }
-
-    // CODEVALUE
-    if (existingTables.has("CODEVALUE")) {
-      const rows = readSqliteTable(db, "CODEVALUE");
-      const r = await bulkUpsert(supabase, "codevalue", rows, "cv_id");
-      report.CODEVALUE = r;
-      totalImported += r.imported;
-    }
-
-    // ACC_REL — has GENERATED ALWAYS identity, strip it and insert fresh
-    // Deduplicate by (org_sec_cd, incm_sec_cd, acc_sec_cd, item_sec_cd, exp_sec_cd)
-    // to prevent duplicate account-relation mappings from exported DBs
-    if (existingTables.has("ACC_REL")) {
-      await supabase.from("acc_rel").delete().gt("acc_rel_id", 0);
-      const rows = readSqliteTable(db, "ACC_REL", ["acc_rel_id"]);
-      const seen = new Set<string>();
-      const uniqueRows = rows.filter((row) => {
-        const key = `${row.org_sec_cd}|${row.incm_sec_cd}|${row.acc_sec_cd}|${row.item_sec_cd}|${row.exp_sec_cd}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      const deduplicated = rows.length - uniqueRows.length;
-      const r = await bulkInsert(supabase, "acc_rel", uniqueRows);
-      report.ACC_REL = { imported: r.imported, skipped: r.skipped };
-      if (deduplicated > 0) {
-        report.ACC_REL_DEDUP = { imported: 0, skipped: 0, error: `${deduplicated}건 중복 제거됨` };
-      }
-      totalImported += r.imported;
+    for (const sharedTable of SHARED_REFERENCE_TABLES) {
+      if (!existingTables.has(sharedTable)) continue;
+      report[sharedTable] = {
+        imported: 0,
+        skipped: readSqliteTable(db, sharedTable).length,
+        error: "공용 참조코드는 복구 대상이 아님(기존 유지)",
+      };
     }
 
     // ──────────────────────────────────────────────────────
@@ -374,28 +440,14 @@ export async function POST(request: NextRequest) {
     // 페어(후보자+후원회)면 후원회 행은 organ 본 컬럼에, 후보자 행은 candidate_*에 매핑.
     // We don't create a new org; instead update the target org (numOrgId)
     // ──────────────────────────────────────────────────────
+    let organFailure: string | null = null;
     if (existingTables.has("ORGAN")) {
       const rows = readSqliteTable(db, "ORGAN");
       if (rows.length > 0) {
         // 후보자 vs 후원회 분류 (SSOT: organ-pair.ts — 코드 누락 시 후원회가
-        // 단일 org로 잘못 분류되어 ORG_ID·페어가 어긋나므로 공유 상수를 사용)
-        let supporterRow: Record<string, unknown> | null = null;
-        let candidateRow: Record<string, unknown> | null = null;
-
-        for (const r of rows) {
-          const secCd = Number(r.org_sec_cd ?? 0);
-          if (SUPPORTER_SEC_CDS.has(secCd)) {
-            supporterRow = r;
-          } else if (CANDIDATE_SEC_CDS.has(secCd)) {
-            candidateRow = r;
-          } else if (!supporterRow) {
-            // 페어가 아닌 단일 organ (정당 등) — 후원회 자리로 처리
-            supporterRow = r;
-          }
-        }
-
-        // 단일 organ뿐이면 그 행을 main organ에 update (기존 동작 유지)
-        const mainRow = supporterRow ?? rows[0];
+        // 단일 org로 잘못 분류되어 ORG_ID·페어가 어긋나므로 공유 상수를 사용).
+        // 단일 organ뿐이면 그 행을 main organ에 update. 사전 검사와 같은 선택 규칙을 쓴다.
+        const { mainRow, candidateRow } = pickOrganRows(rows);
         const organUpdate: Record<string, unknown> = { ...mainRow };
         delete organUpdate.org_id;
 
@@ -420,6 +472,7 @@ export async function POST(request: NextRequest) {
         const { error } = await supabase.from("organ").update(organUpdate).eq("org_id", numOrgId);
         if (error) {
           report.ORGAN = { imported: 0, skipped: 1, error: error.message };
+          organFailure = error.message;
         } else {
           report.ORGAN = {
             imported: candidateRow ? 2 : 1,
@@ -436,18 +489,28 @@ export async function POST(request: NextRequest) {
     // Build old→new cust_id mapping for FK references
     // ──────────────────────────────────────────────────────
     const custIdMap = new Map<number, number>(); // old_cust_id → new_cust_id
+    // 파일의 익명 거래처 번호 — 새로 만들지 않고 공용 익명에 잇는다(파일의 내용으로 공용 행을 쓰지 않는다).
+    const anonymousFileCustIds = new Set<number>();
+    // 파일에는 있는데 등록에 실패한 거래처 번호(사전 검사로 못 거른 오류).
+    const failedFileCustIds = new Set<number>();
+    // 지운 뒤에 들어가지 못한 행 — 응답은 200 이지만 경고로 반드시 알린다.
+    const writeFailures: string[] = [];
 
     if (replaceOrgData && existingTables.has("CUSTOMER")) {
       const rawRows = readSqliteTable(db, "CUSTOMER"); // includes cust_id
       let imported = 0;
       let skipped = 0;
+      let firstError: string | undefined;
 
       for (const row of rawRows) {
         const oldCustId = row.cust_id as number;
-        const insertRow: Record<string, unknown> = { ...row };
+        if (isAnonymousFileCustomer(row)) {
+          anonymousFileCustIds.add(oldCustId);
+          continue;
+        }
+        // 복구 대상 org로 귀속 (011).
+        const insertRow: Record<string, unknown> = { ...row, org_id: numOrgId };
         delete insertRow.cust_id; // strip identity column
-        // 복구 대상 org로 귀속 (011). 익명은 NULL 공용 유지.
-        insertRow.org_id = insertRow.name === "익명" ? null : numOrgId;
 
         const { data, error } = await supabase
           .from("customer")
@@ -457,14 +520,17 @@ export async function POST(request: NextRequest) {
 
         if (error) {
           skipped++;
+          failedFileCustIds.add(oldCustId);
+          firstError ??= error.message;
         } else {
           imported++;
           custIdMap.set(oldCustId, (data as { cust_id: number }).cust_id);
         }
       }
 
-      report.CUSTOMER = { imported, skipped };
+      report.CUSTOMER = { imported, skipped, ...(firstError ? { error: firstError } : {}) };
       totalImported += imported;
+      if (skipped > 0) writeFailures.push(`거래처 ${skipped}건`);
     } else if (existingTables.has("CUSTOMER")) {
       report.CUSTOMER = { imported: 0, skipped: readSqliteTable(db, "CUSTOMER").length, error: "기존 유지(overwrite 아님)" };
     }
@@ -473,7 +539,11 @@ export async function POST(request: NextRequest) {
     // STEP 5: CUSTOMER_ADDR — remap cust_id (overwrite 전용 — custIdMap 이 비면 자동 무동작이나 명시 가드)
     // ──────────────────────────────────────────────────────
     if (replaceOrgData && existingTables.has("CUSTOMER_ADDR")) {
-      const rows = readSqliteTable(db, "CUSTOMER_ADDR");
+      // 파일의 익명 거래처에 딸린 주소 이력은 싣지 않는다 — 공용 익명의 이력은 서버 것을 그대로 두며,
+      // 파일의 것이 서버에 이미 같은 내용으로 있음은 사전 검사에서 확인했다(빠진 행으로 세지 않는다).
+      const rows = readSqliteTable(db, "CUSTOMER_ADDR").filter(
+        (r) => !anonymousFileCustIds.has(r.cust_id as number),
+      );
       const remapped = rows
         .map((r) => {
           const newCustId = custIdMap.get(r.cust_id as number);
@@ -484,20 +554,25 @@ export async function POST(request: NextRequest) {
       const r = await bulkInsert(supabase, "customer_addr", remapped);
       report.CUSTOMER_ADDR = { imported: r.imported, skipped: r.skipped + (rows.length - remapped.length) };
       totalImported += r.imported;
+      if (report.CUSTOMER_ADDR.skipped > 0) writeFailures.push(`거래처 주소 이력 ${report.CUSTOMER_ADDR.skipped}건`);
     }
 
     // ──────────────────────────────────────────────────────
     // STEP 6: ACC_BOOK — strip identity, remap cust_id
-    // Find or create "익명" customer for CUST_ID <= 0
     // ──────────────────────────────────────────────────────
-    let anonCustId: number;
-    const { data: anonCust } = await supabase.from("customer").select("cust_id").eq("name", "익명").limit(1);
-    if (anonCust && anonCust.length > 0) {
-      anonCustId = anonCust[0].cust_id;
-    } else {
-      const { data: newAnon } = await supabase.from("customer").insert({ cust_sec_cd: 63, name: "익명", reg_num: "9999" }).select("cust_id").single();
-      anonCustId = (newAnon as { cust_id: number })?.cust_id ?? 0;
-    }
+    // 파일의 cust_id 는 서버의 cust_id 와 번호 체계가 다르다. 번호 ≤ 0 과 파일의 익명 거래처는
+    // 공용 익명(anonCustId)에 잇는다. 그 밖에 새 번호를 찾지 못한 행(파일에 거래처가 없음 ·
+    // 거래처 등록 실패)은 원본 번호를 쓰지 않고 익명으로 돌린 뒤, 어느 쪽인지 나눠서 알린다.
+    let absentCustRows = 0;
+    let failedCustRows = 0;
+    const linkCustomer = (oldCustId: number): number => {
+      if (!(oldCustId > 0) || anonymousFileCustIds.has(oldCustId)) return anonCustId;
+      const mapped = custIdMap.get(oldCustId);
+      if (mapped) return mapped;
+      if (failedFileCustIds.has(oldCustId)) failedCustRows++;
+      else absentCustRows++;
+      return anonCustId;
+    };
 
     const accBookIdMap = new Map<number, number>(); // old → new
 
@@ -511,13 +586,7 @@ export async function POST(request: NextRequest) {
         const oldCustId = row.cust_id as number;
         const insertRow: Record<string, unknown> = { ...row, org_id: numOrgId };
         delete insertRow.acc_book_id;
-        // Remap cust_id: negative/zero → anonymous, positive → mapped
-        if (oldCustId <= 0) {
-          insertRow.cust_id = anonCustId;
-        } else if (oldCustId > 0) {
-          const newCustId = custIdMap.get(oldCustId);
-          if (newCustId) insertRow.cust_id = newCustId;
-        }
+        insertRow.cust_id = linkCustomer(oldCustId);
 
         const { data, error } = await supabase
           .from("acc_book")
@@ -535,6 +604,7 @@ export async function POST(request: NextRequest) {
 
       report.ACC_BOOK = { imported, skipped };
       totalImported += imported;
+      if (skipped > 0) writeFailures.push(`거래 ${skipped}건`);
     } else if (existingTables.has("ACC_BOOK")) {
       report.ACC_BOOK = { imported: 0, skipped: readSqliteTable(db, "ACC_BOOK").length, error: "기존 유지(overwrite 아님)" };
     }
@@ -547,19 +617,29 @@ export async function POST(request: NextRequest) {
       const remapped = rawRows.map((r) => {
         const row: Record<string, unknown> = { ...r, org_id: numOrgId };
         delete row.bak_id;
-        const oldCustId = r.cust_id as number;
-        if (oldCustId > 0) {
-          const newCustId = custIdMap.get(oldCustId);
-          if (newCustId) row.cust_id = newCustId;
-        }
-        const oldAbId = r.acc_book_id as number;
-        const newAbId = accBookIdMap.get(oldAbId);
-        if (newAbId) row.acc_book_id = newAbId;
+        row.cust_id = linkCustomer(r.cust_id as number);
+        // 파일의 acc_book_id 도 서버 번호가 아니다. 원 거래가 파일에 없으면(삭제 이력 등)
+        // 파일의 번호를 그대로 두지 않고 0 으로 둔다(서버의 다른 거래를 가리키지 않게).
+        row.acc_book_id = accBookIdMap.get(r.acc_book_id as number) ?? 0;
         return row;
       });
       const r = await bulkInsert(supabase, "acc_book_bak", remapped);
       report.ACC_BOOK_BAK = r;
       totalImported += r.imported;
+      if (r.skipped > 0) writeFailures.push(`변경이력 ${r.skipped}건`);
+    }
+
+    if (absentCustRows > 0) {
+      warnings.push(
+        `거래 ${absentCustRows}건의 거래처를 파일에서 찾지 못해 '익명'으로 연결했습니다. ` +
+        `복구 후 해당 거래의 거래처를 확인하세요.`,
+      );
+    }
+    if (failedCustRows > 0) {
+      warnings.push(
+        `등록하지 못한 거래처를 쓰던 거래 ${failedCustRows}건을 '익명'으로 연결했습니다. ` +
+        `복구 후 해당 거래의 거래처를 확인하세요.`,
+      );
     }
 
     // ──────────────────────────────────────────────────────
@@ -577,6 +657,7 @@ export async function POST(request: NextRequest) {
       const r = await bulkInsert(supabase, "accbooksend", remapped);
       report.ACCBOOKSEND = r;
       totalImported += r.imported;
+      if (r.skipped > 0) writeFailures.push(`전송 이력 ${r.skipped}건`);
     }
 
     // ──────────────────────────────────────────────────────
@@ -588,6 +669,7 @@ export async function POST(request: NextRequest) {
       const r = await bulkInsert(supabase, "estate", remapped);
       report.ESTATE = r;
       totalImported += r.imported;
+      if (r.skipped > 0) writeFailures.push(`재산 ${r.skipped}건`);
     } else if (existingTables.has("ESTATE")) {
       report.ESTATE = { imported: 0, skipped: readSqliteTable(db, "ESTATE").length, error: "기존 유지(overwrite 아님)" };
     }
@@ -601,29 +683,75 @@ export async function POST(request: NextRequest) {
       const r = await bulkUpsert(supabase, "opinion", remapped, "org_id");
       report.OPINION = r;
       totalImported += r.imported;
+      if (r.skipped > 0) writeFailures.push(`의견 ${r.skipped}건`);
     }
 
     // ──────────────────────────────────────────────────────
-    // Remaining shared tables
+    // 나머지 기관 종속 테이블 — 파일의 ORG_ID 를 믿지 않고 복구 대상 org 로 귀속한다.
+    // (파일의 ORG_ID 는 PFund2 프로그램 번호라 서버의 org_id 와 번호 체계가 다르다.)
     // ──────────────────────────────────────────────────────
-    for (const [sqliteName, pgName, pk] of [
-      ["SUM_REPT", "sum_rept", "sum_rept_id"],
-      ["COL_ORGAN", "col_organ", "org_id"],
-      ["ALARM", "alarm", "year,org_id,chk_yn"],
-    ] as const) {
-      if (existingTables.has(sqliteName) && !report[sqliteName]) {
-        const rows = readSqliteTable(db, sqliteName);
-        if (rows.length > 0) {
-          const r = await bulkUpsert(supabase, pgName, rows, pk);
-          report[sqliteName] = r;
-          totalImported += r.imported;
-        } else {
-          report[sqliteName] = { imported: 0, skipped: 0 };
-        }
+    // SUM_REPT: PK(sum_rept_id)는 서버가 매기는 일련번호라 파일의 번호를 쓰지 않는다.
+    //   거래성 테이블처럼 overwrite 에서만 대상 org 분을 교체한다.
+    if (existingTables.has("SUM_REPT")) {
+      const rows = readSqliteTable(db, "SUM_REPT", ["sum_rept_id"]);
+      if (replaceOrgData) {
+        await supabase.from("sum_rept").delete().eq("org_id", numOrgId);
+        const r = await bulkInsert(
+          supabase,
+          "sum_rept",
+          rows.map((row) => ({ ...row, org_id: numOrgId })),
+        );
+        report.SUM_REPT = r;
+        totalImported += r.imported;
+        if (r.skipped > 0) writeFailures.push(`총괄보고 ${r.skipped}건`);
+      } else {
+        report.SUM_REPT = { imported: 0, skipped: rows.length, error: "기존 유지(overwrite 아님)" };
+      }
+    }
+    // COL_ORGAN: 서버의 PK 는 자동 채번 id 이고 org_id 에는 고유 제약이 없다(scripts/002) —
+    //   ON CONFLICT (org_id) upsert 가 성립하지 않는다. SUM_REPT 처럼 overwrite 에서만
+    //   대상 org 분을 지우고 넣는다. 파일에 ID 칼럼이 있어도 쓰지 않는다.
+    if (existingTables.has("COL_ORGAN")) {
+      const rows = readSqliteTable(db, "COL_ORGAN", ["id"]);
+      if (replaceOrgData) {
+        await supabase.from("col_organ").delete().eq("org_id", numOrgId);
+        const r = await bulkInsert(
+          supabase,
+          "col_organ",
+          rows.map((row) => ({ ...row, org_id: numOrgId })),
+        );
+        report.COL_ORGAN = r;
+        totalImported += r.imported;
+        if (r.skipped > 0) writeFailures.push(`취합기관 ${r.skipped}건`);
+      } else {
+        report.COL_ORGAN = { imported: 0, skipped: rows.length, error: "기존 유지(overwrite 아님)" };
+      }
+    }
+    // ALARM: PK (year, org_id, chk_yn) upsert — org_id 는 대상 org 로 고정한다.
+    if (existingTables.has("ALARM")) {
+      const rows = readSqliteTable(db, "ALARM").map((row) => ({ ...row, org_id: numOrgId }));
+      if (rows.length > 0) {
+        const r = await bulkUpsert(supabase, "alarm", rows, "year,org_id,chk_yn");
+        report.ALARM = r;
+        totalImported += r.imported;
+        if (r.skipped > 0) writeFailures.push(`알림 ${r.skipped}건`);
+      } else {
+        report.ALARM = { imported: 0, skipped: 0 };
       }
     }
 
     db.close();
+
+    // 지운 뒤에 들어가지 못한 행은 조용히 넘기지 않는다(복구는 원자적이지 않다 — 되돌릴 수 없다).
+    if (organFailure) writeFailures.unshift(`기관정보(${organFailure})`);
+    if (writeFailures.length > 0) {
+      warnings.push(
+        `일부 자료가 들어가지 않았습니다: ${writeFailures.join(", ")}. ` +
+        (replaceOrgData
+          ? `기존 자료는 이미 지워졌습니다. 복구 결과를 확인하고, 원인을 고친 뒤 다시 복구하세요.`
+          : `복구 결과를 확인하세요.`),
+      );
+    }
 
     // ──────────────────────────────────────────────────────
     // STEP 11: import 완료 후 결산 자동 재계산 (OPINION 동기화)

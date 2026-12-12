@@ -9,7 +9,7 @@
  * (로컬·Vercel 양쪽에서 안정적). 토큰 치환은 lib/hwpx/generate 의 순수 코어 사용.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createServiceClient, serviceKeyMissingResponse } from "@/lib/api/service-client";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { generateHwpx } from "@/lib/hwpx/generate";
@@ -19,11 +19,7 @@ import {
   type MembershipQueryClient,
 } from "@/lib/api/require-org-membership";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  { db: { schema: "pfam" } }
-);
+const supabase = createServiceClient();
 const membershipClient = supabase as unknown as MembershipQueryClient;
 
 /** 공통 가드의 상태코드 → 이 라우트의 { error: { code, message } } 형식. */
@@ -55,6 +51,10 @@ function errorResponse(code: string, message: string, status: number, extra?: ob
 }
 
 export async function POST(request: NextRequest) {
+  // service_role 키가 없으면 여기서 JSON 500 으로 멈춘다(뒤의 조회가 예외를 던지기 전에).
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return keyMissing;
+
   let body: GenerateBody;
   try {
     body = (await request.json()) as GenerateBody;

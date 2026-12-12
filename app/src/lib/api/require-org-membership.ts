@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServer } from "@/lib/supabase/server";
+import { serviceKeyMissingResponse } from "@/lib/api/service-client";
 
 /**
  * service_role API 라우트용 공통 인가 가드 (IDOR 방어 SSOT).
@@ -20,6 +21,7 @@ import { createSupabaseServer } from "@/lib/supabase/server";
  * - 소속검증은 반드시 service_role 클라이언트로 user_organ을 조회(브라우저 RLS와 무관하게
  *   서버가 진실 판정).
  * - user_organ 조회 error를 0건(=403)으로 오인하지 않도록 error를 먼저 500 처리.
+ * - service_role 키가 없으면(설정 오류) anon 으로 대체하지 않고 500 으로 멈춘다.
  */
 
 /** user_organ 소속 조회만 하는 narrow 인터페이스. supabase-js 의 깊은 제네릭 체인을
@@ -55,6 +57,10 @@ export async function requireOrgMembership(
   rawOrgId: unknown,
   serviceClient: MembershipQueryClient
 ): Promise<OrgMembershipResult> {
+  // 0) service_role 키 확인 — 없으면 이 뒤의 조회는 모두 의미가 없다.
+  const keyMissing = serviceKeyMissingResponse();
+  if (keyMissing) return { ok: false, response: keyMissing };
+
   const orgId = Number(rawOrgId);
   if (!Number.isInteger(orgId) || orgId <= 0) {
     return {
@@ -96,4 +102,26 @@ export async function requireOrgMembership(
   }
 
   return { ok: true, userId: user.id, orgId };
+}
+
+export type UserResult =
+  | { ok: true; userId: string }
+  | { ok: false; response: NextResponse };
+
+/**
+ * 로그인 사용자만 확인한다(기관 자료를 다루지 않는 라우트용 — 예: 주소 검색).
+ * 기관 자료를 다루는 라우트는 반드시 `requireOrgMembership` 을 쓴다.
+ */
+export async function requireUser(): Promise<UserResult> {
+  const server = await createSupabaseServer();
+  const {
+    data: { user },
+  } = await server.auth.getUser();
+  if (!user) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "로그인이 필요합니다" }, { status: 401 }),
+    };
+  }
+  return { ok: true, userId: user.id };
 }
