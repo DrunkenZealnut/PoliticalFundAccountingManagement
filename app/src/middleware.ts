@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { APP_SESSION_COOKIE, sessionSigningKey, verifySessionToken } from "@/lib/app-auth/token";
+import { APP_SESSION_COOKIE, sessionSigningKeyFromEnv, verifySessionToken } from "@/lib/app-auth/token";
 
 /**
  * 앱 전체 잠금 — 서명 세션 쿠키가 없으면 페이지는 /login 으로, API 는 401.
@@ -12,10 +12,7 @@ export async function middleware(request: NextRequest) {
   const isPublic = PUBLIC_PATHS.includes(pathname);
   const authed = await verifySessionToken(
     request.cookies.get(APP_SESSION_COOKIE)?.value,
-    sessionSigningKey({
-      APP_SESSION_SECRET: process.env.APP_SESSION_SECRET,
-      APP_PASSWORD: process.env.APP_PASSWORD,
-    })
+    sessionSigningKeyFromEnv()
   );
 
   if (!authed && !isPublic) {

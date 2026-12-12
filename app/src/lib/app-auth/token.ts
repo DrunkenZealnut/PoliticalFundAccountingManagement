@@ -65,6 +65,14 @@ export function sessionSigningKey(env: {
   return `${secret}\u0000${password}`;
 }
 
+/** 현재 환경변수로 만든 서명 키(미들웨어·라우트 공용). */
+export function sessionSigningKeyFromEnv(): string | null {
+  return sessionSigningKey({
+    APP_SESSION_SECRET: process.env.APP_SESSION_SECRET,
+    APP_PASSWORD: process.env.APP_PASSWORD,
+  });
+}
+
 export async function signSessionToken(secret: string, nowSec = Math.floor(Date.now() / 1000)): Promise<string> {
   const exp = String(nowSec + APP_SESSION_MAX_AGE);
   return `${exp}.${await hmac(secret, exp)}`;

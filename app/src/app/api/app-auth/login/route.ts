@@ -3,7 +3,7 @@ import {
   APP_SESSION_COOKIE,
   APP_SESSION_MAX_AGE,
   MIN_APP_PASSWORD_LENGTH,
-  sessionSigningKey,
+  sessionSigningKeyFromEnv,
   signSessionToken,
   timingSafeEqualString,
 } from "@/lib/app-auth/token";
@@ -16,7 +16,7 @@ const FAILED_LOGIN_DELAY_MS = process.env.NODE_ENV === "test" ? 0 : 1000;
  */
 export async function POST(request: NextRequest) {
   const appPassword = process.env.APP_PASSWORD ?? "";
-  const signingKey = sessionSigningKey(process.env);
+  const signingKey = sessionSigningKeyFromEnv();
   if (!signingKey || !process.env.APP_OWNER_USER_ID) {
     console.error(
       `[app-auth] APP_PASSWORD(${MIN_APP_PASSWORD_LENGTH}자 이상) / APP_SESSION_SECRET(32자 이상) / APP_OWNER_USER_ID 설정을 확인하세요`
