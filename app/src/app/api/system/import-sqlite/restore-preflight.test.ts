@@ -63,9 +63,13 @@ describe("isAnonymousFileCustomer", () => {
   it.each([
     [{ cust_id: -999, name: "익명" }, true],
     [{ cust_id: 0, name: "아무개" }, true], // 번호 0 이하는 거래처 없음
-    [{ cust_id: 7, name: " 익명 " }, true],
+    [{ cust_id: 7, name: "익명" }, true],
+    // 이름은 있는 그대로 비교한다 — 공백이 붙은 이름은 그 기관이 따로 만든 거래처다.
+    [{ cust_id: 7, name: "익명 " }, false],
+    [{ cust_id: 7, name: " 익명" }, false],
     [{ cust_id: 7, name: "익명상사" }, false],
     [{ cust_id: 7, name: "홍길동" }, false],
+    [{ cust_id: 7, name: null }, false],
   ])("%o → %s", (row, expected) => {
     expect(isAnonymousFileCustomer(row)).toBe(expected);
   });
@@ -86,7 +90,7 @@ describe("anonymousCustomerHasDetails", () => {
     expect(anonymousCustomerHasDetails({ cust_id: 7, name: "익명", ...extra }, 0)).toBe(true);
   });
 
-  it("주소 이력이 있으면 사라질 내용이 있다", () => {
+  it("서버의 공용 익명에 없는 주소 이력이 있으면 사라질 내용이 있다", () => {
     expect(anonymousCustomerHasDetails({ cust_id: 7, name: "익명" }, 2)).toBe(true);
   });
 
@@ -203,11 +207,49 @@ describe("findAnonymousCustomersWithDetails", () => {
           { cust_id: 7, name: "익명", tel: "02-000-0000" },
           { cust_id: 8, name: "익명" },
           { cust_id: 9, name: "홍길동", tel: "02-111-1111" },
+          { cust_id: 10, name: "익명 ", tel: "02-222-2222" }, // 기관이 따로 만든 거래처 — 익명이 아니다
         ],
-        customerAddr: [{ cust_id: 8, cust_seq: 1 }, { cust_id: 8, cust_seq: 2 }, { cust_id: 9, cust_seq: 1 }],
+        customerAddr: [
+          { cust_id: 8, cust_seq: 1, addr: "어느 길 1" },
+          { cust_id: 8, cust_seq: 2, addr: "어느 길 2" },
+          { cust_id: 9, cust_seq: 1, addr: "다른 길" },
+          { cust_id: 10, cust_seq: 1, addr: "또 다른 길" },
+        ],
       }),
     );
     expect(found).toEqual([{ cust_id: 7, addrRows: 0 }, { cust_id: 8, addrRows: 2 }]);
+  });
+
+  const withHistory = src({
+    customer: [{ cust_id: 1, name: "익명", reg_num: "9999" }],
+    customerAddr: [
+      { cust_id: 1, cust_seq: 1, reg_date: "20260101", addr: "어느 길 1", tel: null },
+      { cust_id: 1, cust_seq: 2, reg_date: "20260301", addr: "어느 길 2", tel: "02-000-0000" },
+    ],
+  });
+
+  it("서버의 공용 익명에 같은 주소 이력이 이미 있으면 사라지는 것이 없다 — 막지 않는다", () => {
+    const onServer = [
+      // 서버의 번호·순번은 파일과 달라도 된다(내용을 본다). 빈 값은 null 이든 "" 이든 같다.
+      { cust_id: 55, cust_seq: 4, reg_date: "20260301", addr: "어느 길 2", tel: "02-000-0000" },
+      { cust_id: 55, cust_seq: 3, reg_date: "20260101", addr: "어느 길 1", tel: "", post: null },
+      { cust_id: 55, cust_seq: 5, reg_date: "20260501", addr: "서버에만 있는 주소" },
+    ];
+    expect(findAnonymousCustomersWithDetails(withHistory, { cust_id: 55 }, onServer)).toEqual([]);
+  });
+
+  it("주소 이력이 실제로 다르면 다른 건수만큼 막는다", () => {
+    const onServer = [
+      { cust_id: 55, cust_seq: 1, reg_date: "20260101", addr: "어느 길 1" },
+      { cust_id: 55, cust_seq: 2, reg_date: "20260301", addr: "어느 길 2", tel: "02-999-9999" },
+    ];
+    expect(findAnonymousCustomersWithDetails(withHistory, { cust_id: 55 }, onServer)).toEqual([
+      { cust_id: 1, addrRows: 1 },
+    ]);
+    // 서버에 공용 익명의 주소 이력이 없으면 파일의 이력이 모두 사라진다.
+    expect(findAnonymousCustomersWithDetails(withHistory, { cust_id: 55 }, [])).toEqual([
+      { cust_id: 1, addrRows: 2 },
+    ]);
   });
 });
 
@@ -240,6 +282,28 @@ describe("checkRestoreBlockers / describeBlockers", () => {
     expect(codes).toContain("관리자가 코드표에 이 코드를 먼저 등록");
     expect(anonymous).toContain("파일의 거래처 번호: 7");
     expect(anonymous).not.toContain("02-000-0000"); // 개인정보는 싣지 않는다
+  });
+
+  it("공용 익명의 주소 이력을 넘겨받아 비교한다", async () => {
+    const withAddr = src({
+      organ: [{ org_id: 1, org_sec_cd: 50 }],
+      customer: [{ cust_id: 1, cust_sec_cd: 63, name: "익명" }],
+      customerAddr: [{ cust_id: 1, cust_seq: 1, addr: "어느 길 1" }],
+    });
+    const opts = { replaceOrgData: true, sharedAnonymous: { cust_id: 1 } };
+
+    const same = await checkRestoreBlockers(lookup([50]), withAddr, {
+      ...opts,
+      sharedAnonymousAddr: [{ cust_id: 1, cust_seq: 1, addr: "어느 길 1" }],
+    });
+    expect(hasBlockers(same)).toBe(false);
+
+    const different = await checkRestoreBlockers(lookup([50]), withAddr, {
+      ...opts,
+      sharedAnonymousAddr: [{ cust_id: 1, cust_seq: 1, addr: "다른 길" }],
+    });
+    expect(different.anonymousCustomersWithDetails).toEqual([{ cust_id: 1, addrRows: 1 }]);
+    expect(describeBlockers(different)[0]).toContain("이 서버의 공용 익명에는 없는");
   });
 
   it("거래 유지: 거래처·거래·재산·익명 행은 쓰지 않으므로 막지 않는다", async () => {

@@ -255,6 +255,7 @@ export async function POST(request: NextRequest) {
       codevalue: readIfPresent("CODEVALUE"),
     };
     let sharedAnonymous: Record<string, unknown> | null = null;
+    let sharedAnonymousAddr: Record<string, unknown>[] = [];
     if (replaceOrgData) {
       const { data: anonRows, error: anonErr } = await supabase
         .from("customer")
@@ -265,10 +266,21 @@ export async function POST(request: NextRequest) {
         .limit(1);
       if (anonErr) throw new Error(`익명 거래처 조회 실패: ${anonErr.message}`);
       sharedAnonymous = anonRows?.[0] ?? null;
+      // 공용 익명의 주소 이력은 복구가 지우지 않는다 — 파일의 익명 행에 실린 이력이 여기 이미
+      // 같은 내용으로 있으면 사라지는 것이 없으므로 막지 않는다.
+      if (sharedAnonymous && source.customerAddr.length > 0) {
+        const { data: addrRows, error: addrErr } = await supabase
+          .from("customer_addr")
+          .select("cust_seq, reg_date, tel, post, addr, addr_detail")
+          .eq("cust_id", sharedAnonymous.cust_id as number);
+        if (addrErr) throw new Error(`익명 거래처 주소 이력 조회 실패: ${addrErr.message}`);
+        sharedAnonymousAddr = addrRows ?? [];
+      }
     }
     const blockers = await checkRestoreBlockers(supabase as unknown as CodeLookupClient, source, {
       replaceOrgData,
       sharedAnonymous,
+      sharedAnonymousAddr,
     });
 
     // ──────────────────────────────────────────────────────
@@ -527,7 +539,11 @@ export async function POST(request: NextRequest) {
     // STEP 5: CUSTOMER_ADDR — remap cust_id (overwrite 전용 — custIdMap 이 비면 자동 무동작이나 명시 가드)
     // ──────────────────────────────────────────────────────
     if (replaceOrgData && existingTables.has("CUSTOMER_ADDR")) {
-      const rows = readSqliteTable(db, "CUSTOMER_ADDR");
+      // 파일의 익명 거래처에 딸린 주소 이력은 싣지 않는다 — 공용 익명의 이력은 서버 것을 그대로 두며,
+      // 파일의 것이 서버에 이미 같은 내용으로 있음은 사전 검사에서 확인했다(빠진 행으로 세지 않는다).
+      const rows = readSqliteTable(db, "CUSTOMER_ADDR").filter(
+        (r) => !anonymousFileCustIds.has(r.cust_id as number),
+      );
       const remapped = rows
         .map((r) => {
           const newCustId = custIdMap.get(r.cust_id as number);

@@ -411,6 +411,110 @@ describe("자료복구 — 파일의 익명 거래처", () => {
   });
 });
 
+/**
+ * 자체 백업(지금 상태를 백업해 같은 서버에 복구)은 사전 검사에 걸리지 않아야 한다 — 기준 브랜치와
+ * 같은 결과(200, 거래처 연결·내용 보존). 파일에는 거래처의 소속 기관이 없으므로 공용 익명은
+ * 번호(≤ 0)와 정확한 이름('익명')으로만 가린다.
+ */
+const book = (custId: number, content: string) => ({
+  acc_book_id: 9, org_id: 10, cust_id: custId, incm_sec_cd: 1, acc_sec_cd: 1, item_sec_cd: 1, exp_sec_cd: 0,
+  acc_date: "20260201", content, acc_amt: 100, rcp_yn: "N",
+});
+const SHARED_ANON = { cust_id: 1, cust_sec_cd: 63, name: "익명", reg_num: "9999", org_id: null };
+
+/** over 로 덮어쓴 상태를 만들고 그 상태를 백업한 파일을 돌려준다(상태는 그대로 둔다). */
+async function selfBackup(over: Record<string, unknown[]>): Promise<{ bytes: Uint8Array; rows: (sql: string) => unknown[][] }> {
+  seedTarget(true, { acc_book_bak: [], accbooksend: [], opinion: [], estate: [], ...over });
+  const res = await EXPORT(new NextRequest("http://t/api/system/export-sqlite?orgId=10"));
+  expect(res.status).toBe(200);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const db = new SQL.Database(bytes);
+  return { bytes, rows: (sql) => db.exec(sql)[0]?.values ?? [] };
+}
+
+describe("자료복구 사전 검사 — 자체 백업을 막지 않는다", () => {
+  const withSharedAddress = {
+    customer: [SHARED_ANON],
+    customer_addr: [{ cust_id: 1, cust_seq: 1, addr: "공용 익명의 주소" }],
+    acc_book: [book(1, "익명 거래")],
+  };
+
+  it("공용 익명에 이미 있는 주소 이력이 실린 백업은 그대로 복구된다 — 주소 이력과 연결이 유지된다", async () => {
+    const { bytes, rows } = await selfBackup(withSharedAddress);
+    // 파일에 공용 익명(양수 번호)과 그 주소 이력이 실제로 실려 있다(갈리는 조건).
+    expect(rows("SELECT CUST_ID, NAME FROM CUSTOMER WHERE CUST_ID > 0")).toEqual([[1, "익명"]]);
+    expect(rows("SELECT CUST_ID, CUST_SEQ, ADDR FROM CUSTOMER_ADDR")).toEqual([[1, 1, "공용 익명의 주소"]]);
+
+    const res = await restore(bytes);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(json.ok).toBe(true);
+    expect(json.warnings).toEqual([]); // 싣지 않은 익명 주소 이력을 "빠진 행"으로 알리지 않는다
+    expect(h.fake.tables.customer_addr).toEqual([{ cust_id: 1, cust_seq: 1, addr: "공용 익명의 주소" }]);
+    expect(h.fake.writesTo("customer_addr")).toEqual([]);
+    expect(bookByContent("익명 거래")?.cust_id).toBe(1);
+    expect(h.fake.tables.customer).toEqual([SHARED_ANON]);
+  });
+
+  it("서버의 공용 익명 주소 이력이 파일과 실제로 다르면 422 — 다른 건수를 알린다", async () => {
+    const { bytes } = await selfBackup(withSharedAddress);
+    h.fake.tables.customer_addr[0].addr = "그 뒤에 바뀐 주소";
+    const before = snapshot();
+    h.fake.ops.length = 0;
+
+    const error = await expectBlockedUnchanged(await restore(bytes), before);
+
+    expect(error.details.anonymousCustomersWithDetails).toEqual([{ cust_id: 1, addrRows: 1 }]);
+    expect(error.message).toContain("이 서버의 공용 익명에는 없는");
+  });
+
+  it("이름이 '익명 '(끝 공백)인 기관 거래처는 공용 익명이 아니다 — 연락처·주소 이력째 그 기관 거래처로 복구된다", async () => {
+    const { bytes, rows } = await selfBackup({
+      customer: [
+        SHARED_ANON,
+        { cust_id: 8, cust_sec_cd: 63, name: "익명 ", reg_num: "9999", tel: "02-000-0000", org_id: 10 },
+      ],
+      customer_addr: [{ cust_id: 8, cust_seq: 1, addr: "기관 주소 이력" }],
+      acc_book: [book(8, "기관 거래")],
+    });
+    expect(rows("SELECT NAME FROM CUSTOMER WHERE CUST_ID = 8")).toEqual([["익명 "]]);
+
+    const res = await restore(bytes);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(json.warnings).toEqual([]);
+    const restored = customerOf("기관 거래")!;
+    expect(restored).toMatchObject({ name: "익명 ", tel: "02-000-0000", cust_sec_cd: 63, org_id: 10 });
+    expect(h.fake.tables.customer_addr).toHaveLength(1);
+    expect(h.fake.tables.customer_addr[0]).toMatchObject({
+      cust_id: restored.cust_id, cust_seq: 1, addr: "기관 주소 이력",
+    });
+    // 공용 익명은 그대로 한 행이다.
+    expect(h.fake.tables.customer.filter((r) => r.org_id === null)).toEqual([SHARED_ANON]);
+    expect(json.summary.report.CUSTOMER).toEqual({ imported: 1, skipped: 0 });
+  });
+
+  it("이름이 '익명 '인 기관 거래처에 시도·구분만 있어도 공용 익명으로 다시 잇지 않는다", async () => {
+    const { bytes } = await selfBackup({
+      customer: [
+        SHARED_ANON,
+        { cust_id: 8, cust_sec_cd: 777, name: "익명 ", reg_num: "9999", sido: 11, org_id: 10 },
+      ],
+      customer_addr: [],
+      acc_book: [book(8, "기관 거래")],
+    });
+
+    const res = await restore(bytes);
+    expect(res.status).toBe(200);
+
+    expect((await res.json()).warnings).toEqual([]);
+    expect(customerOf("기관 거래")).toMatchObject({ name: "익명 ", org_id: 10, sido: 11, cust_sec_cd: 777 });
+    expect(bookByContent("기관 거래")?.cust_id).not.toBe(1);
+  });
+});
+
 describe("자료복구 — 조용히 넘기지 않는 실패(200 + 경고)", () => {
   it("다른 기관의 장부가 쓰는 기존 거래처는 지워지지 않는다 — 남는다는 것을 경고로 알린다", async () => {
     seedTarget(true, {

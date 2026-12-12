@@ -29,6 +29,7 @@ export interface MissingReferenceCode {
 }
 export interface AnonymousCustomerWithDetails {
   cust_id: number;
+  /** 서버의 공용 익명에 없는(이으면 사라지는) 주소 이력 건수. */
   addrRows: number;
 }
 export interface RestoreBlockers {
@@ -58,31 +59,39 @@ export function pickOrganRows(rows: Row[]): { mainRow: Row | null; candidateRow:
 }
 
 /**
- * 파일의 거래처 행이 "거래처 없음"(익명)인가 — 번호 ≤ 0(PFund2 표준 익명 -999) 또는 이름이 '익명'.
- * 이런 행은 새 거래처로 만들지 않고 공용 익명(org_id NULL)에 잇는다. 파일의 내용으로 공용 행을
- * 만들거나 고치지 않는다.
+ * 파일의 거래처 행이 공용 익명("거래처 없음")인가 — 번호 ≤ 0(PFund2 표준 익명 -999)이거나 이름이
+ * 정확히 '익명'. 이런 행은 새 거래처로 만들지 않고 공용 익명(org_id NULL)에 잇는다. 파일의
+ * 내용으로 공용 행을 만들거나 고치지 않는다.
+ *
+ * 파일의 CUSTOMER 에는 org_id 가 없어서 이름으로 가릴 수밖에 없다. 이름은 **있는 그대로** 비교한다
+ * (공백을 다듬지 않는다): 거래처 화면은 입력한 이름을 그대로 저장하므로 '익명 '(끝 공백) 같은 이름은
+ * 그 기관이 따로 만든 거래처다 — 그 기관의 거래처로 복구한다.
  */
 export function isAnonymousFileCustomer(row: Row): boolean {
   const id = Number(row.cust_id);
   if (Number.isFinite(id) && id <= 0) return true;
-  return String(row.name ?? "").trim() === "익명";
+  return row.name === "익명";
 }
 
 const PLACEHOLDER_REG_NUMS: ReadonlySet<string> = new Set(["", "9999"]);
 const IDENTIFYING_COLS = ["job", "tel", "post", "addr", "addr_detail", "fax", "bigo"] as const;
+/** 주소 이력 한 건의 내용. 번호(cust_id)·순번(cust_seq)은 서버마다 다를 수 있어 비교하지 않는다. */
+const ADDR_HISTORY_COLS = ["reg_date", "tel", "post", "addr", "addr_detail"] as const;
 const text = (v: unknown) => String(v ?? "").trim();
+const addrHistoryKey = (row: Row) => JSON.stringify(ADDR_HISTORY_COLS.map((c) => text(row[c])));
 
 /**
  * 익명으로 취급할 거래처 행을 공용 익명에 이으면 사라지는 내용이 있는가 — 이름(익명이 아닌 이름),
  * 연락처·주소·비고 같은 식별 정보, 주소 이력. 서버의 공용 익명 행이 같은 값을 이미 갖고 있으면
  * 사라지는 것이 아니다. (등록일·정렬순서는 보지 않는다: 실제 파일의 익명 행에도 있는 값이다.)
+ * lostAddrRows: 그 행의 주소 이력 가운데 서버의 공용 익명에 없는 건수.
  */
 export function anonymousCustomerHasDetails(
   row: Row,
-  addrRows: number,
+  lostAddrRows: number,
   sharedAnonymous: Row | null = null,
 ): boolean {
-  if (addrRows > 0) return true;
+  if (lostAddrRows > 0) return true;
   const name = text(row.name);
   if (name !== "" && name !== "익명") return true;
   const regNum = text(row.reg_num);
@@ -143,21 +152,29 @@ export function collectRequiredCodes(
   return required;
 }
 
-/** 전체 교체에서 공용 익명으로 이으면 내용이 사라질 '익명' 거래처 행. */
+/**
+ * 전체 교체에서 공용 익명으로 이으면 내용이 사라질 익명 거래처 행.
+ * 복구는 공용 익명과 그 주소 이력을 지우지 않는다(지우는 것은 대상 기관 소유 거래처뿐). 그래서
+ * 파일의 익명 행에 실린 연락처·주소 이력이 서버의 공용 익명(sharedAnonymous·sharedAnonymousAddr)에
+ * 이미 같은 내용으로 있으면 사라지는 것이 없다 — 실제로 다른 내용만 센다.
+ */
 export function findAnonymousCustomersWithDetails(
   src: RestoreSource,
   sharedAnonymous: Row | null = null,
+  sharedAnonymousAddr: Row[] = [],
 ): AnonymousCustomerWithDetails[] {
-  const addrCount = new Map<number, number>();
+  const onServer = new Set(sharedAnonymousAddr.map(addrHistoryKey));
+  const lostAddrCount = new Map<number, number>();
   for (const a of src.customerAddr) {
+    if (onServer.has(addrHistoryKey(a))) continue;
     const id = Number(a.cust_id);
-    addrCount.set(id, (addrCount.get(id) ?? 0) + 1);
+    lostAddrCount.set(id, (lostAddrCount.get(id) ?? 0) + 1);
   }
   const out: AnonymousCustomerWithDetails[] = [];
   for (const row of src.customer) {
     if (!isAnonymousFileCustomer(row)) continue;
     const id = Number(row.cust_id);
-    const addrRows = addrCount.get(id) ?? 0;
+    const addrRows = lostAddrCount.get(id) ?? 0;
     if (anonymousCustomerHasDetails(row, addrRows, sharedAnonymous)) out.push({ cust_id: id, addrRows });
   }
   return out;
@@ -205,12 +222,13 @@ export async function findMissingCodes(
 
 /**
  * 복구를 시작해도 되는지 — 지우기 전에 한 번 부른다. 아무것도 쓰지 않는다.
- * sharedAnonymous: 서버의 공용 익명 행(없으면 null) — 전체 교체에서만 의미가 있다.
+ * sharedAnonymous: 서버의 공용 익명 행(없으면 null), sharedAnonymousAddr: 그 행의 주소 이력 —
+ * 전체 교체에서만 의미가 있다.
  */
 export async function checkRestoreBlockers(
   client: CodeLookupClient,
   src: RestoreSource,
-  opts: { replaceOrgData: boolean; sharedAnonymous: Row | null },
+  opts: { replaceOrgData: boolean; sharedAnonymous: Row | null; sharedAnonymousAddr?: Row[] },
 ): Promise<RestoreBlockers> {
   const required = collectRequiredCodes(src, {
     replaceOrgData: opts.replaceOrgData,
@@ -219,7 +237,7 @@ export async function checkRestoreBlockers(
   return {
     missingCodes: await findMissingCodes(client, required, src.codevalue),
     anonymousCustomersWithDetails: opts.replaceOrgData
-      ? findAnonymousCustomersWithDetails(src, opts.sharedAnonymous)
+      ? findAnonymousCustomersWithDetails(src, opts.sharedAnonymous, opts.sharedAnonymousAddr)
       : [],
   };
 }
@@ -257,9 +275,9 @@ export function describeBlockers(b: RestoreBlockers): string[] {
   if (b.anonymousCustomersWithDetails.length > 0) {
     const ids = b.anonymousCustomersWithDetails.map((a) => a.cust_id).join(", ");
     lines.push(
-      `익명 거래처(이름이 '익명'이거나 번호가 0 이하)인데 연락처·주소 같은 내용이 있는 행이 파일에 ` +
-        `${b.anonymousCustomersWithDetails.length}건 있습니다(파일의 거래처 번호: ${ids}). ` +
-        `복구는 익명 거래처를 공용 익명으로 잇기 때문에 이 내용이 사라집니다. ` +
+      `익명 거래처(이름이 '익명'이거나 번호가 0 이하)인데 이 서버의 공용 익명에는 없는 연락처·주소 ` +
+        `같은 내용이 실린 행이 파일에 ${b.anonymousCustomersWithDetails.length}건 있습니다` +
+        `(파일의 거래처 번호: ${ids}). 복구는 익명 거래처를 공용 익명으로 잇기 때문에 이 내용이 사라집니다. ` +
         `원본에서 해당 거래처의 이름을 바꾸거나 내용을 비운 뒤 다시 백업해 복구하세요.`,
     );
   }
