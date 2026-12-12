@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
-import { APP_SESSION_COOKIE, verifySessionToken } from "@/lib/app-auth/token";
+import { APP_SESSION_COOKIE, sessionSigningKey, verifySessionToken } from "@/lib/app-auth/token";
 
 const SECRET = "k".repeat(40);
 const post = (body: unknown) =>
@@ -23,7 +23,7 @@ describe("POST /api/app-auth/login", () => {
     expect(await res.json()).toMatchObject({ userId: "owner-uuid" });
     const cookie = res.cookies.get(APP_SESSION_COOKIE)!;
     expect(cookie.httpOnly).toBe(true);
-    expect(await verifySessionToken(cookie.value, SECRET)).toBe(true);
+    expect(await verifySessionToken(cookie.value, sessionSigningKey({ APP_SESSION_SECRET: SECRET, APP_PASSWORD: "correct-horse" }))).toBe(true);
   });
 
   it("틀린 비밀번호는 401, 쿠키 없음", async () => {
@@ -41,5 +41,8 @@ describe("POST /api/app-auth/login", () => {
     setEnv();
     vi.stubEnv("APP_SESSION_SECRET", "short");
     expect((await post({ password: "correct-horse" })).status).toBe(500);
+    setEnv();
+    vi.stubEnv("APP_PASSWORD", "short-pw");
+    expect((await post({ password: "short-pw" })).status).toBe(500);
   });
 });

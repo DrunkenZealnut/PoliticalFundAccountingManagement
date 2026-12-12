@@ -44,8 +44,25 @@ export async function timingSafeEqualString(a: string, b: string): Promise<boole
   return diff === 0;
 }
 
+/** APP_PASSWORD 최소 길이 — 공개 URL 에서 대입 시도를 버틸 만큼. */
+export const MIN_APP_PASSWORD_LENGTH = 12;
+
 export function isUsableSecret(secret: string | undefined): secret is string {
   return typeof secret === "string" && secret.length >= MIN_SESSION_SECRET_LENGTH;
+}
+
+/**
+ * 서명 키 = 세션 비밀 + 앱 비밀번호. 비밀번호를 바꾸면 기존 세션이 모두 끊긴다
+ * (쿠키가 새어도 비밀번호 교체로 무효화 가능). 설정이 모자라면 null.
+ */
+export function sessionSigningKey(env: {
+  APP_SESSION_SECRET?: string;
+  APP_PASSWORD?: string;
+}): string | null {
+  const secret = env.APP_SESSION_SECRET;
+  const password = env.APP_PASSWORD ?? "";
+  if (!isUsableSecret(secret) || password.length < MIN_APP_PASSWORD_LENGTH) return null;
+  return `${secret}\u0000${password}`;
 }
 
 export async function signSessionToken(secret: string, nowSec = Math.floor(Date.now() / 1000)): Promise<string> {
@@ -55,10 +72,10 @@ export async function signSessionToken(secret: string, nowSec = Math.floor(Date.
 
 export async function verifySessionToken(
   token: string | undefined | null,
-  secret: string | undefined,
+  secret: string | null | undefined,
   nowSec = Math.floor(Date.now() / 1000)
 ): Promise<boolean> {
-  if (!token || !isUsableSecret(secret)) return false;
+  if (!token || !secret || !isUsableSecret(secret)) return false;
   const dot = token.indexOf(".");
   if (dot <= 0) return false;
   const exp = token.slice(0, dot);

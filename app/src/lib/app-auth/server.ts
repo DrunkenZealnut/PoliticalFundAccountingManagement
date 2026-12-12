@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { APP_SESSION_COOKIE, verifySessionToken } from "./token";
+import { APP_SESSION_COOKIE, sessionSigningKey, verifySessionToken } from "./token";
 
 /**
  * 서버(라우트 핸들러)에서 현재 요청의 앱 세션을 확인한다.
@@ -11,7 +11,7 @@ import { APP_SESSION_COOKIE, verifySessionToken } from "./token";
 export async function getAppSessionUser(): Promise<{ id: string } | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(APP_SESSION_COOKIE)?.value;
-  if (!(await verifySessionToken(token, process.env.APP_SESSION_SECRET))) return null;
+  if (!(await verifySessionToken(token, sessionSigningKey(process.env)))) return null;
   const ownerId = process.env.APP_OWNER_USER_ID;
   if (!ownerId) {
     console.error("[app-auth] APP_OWNER_USER_ID 가 설정되지 않았습니다");

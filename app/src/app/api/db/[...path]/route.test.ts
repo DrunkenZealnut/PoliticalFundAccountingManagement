@@ -51,6 +51,14 @@ describe("/api/db 프록시", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("허용 목록 밖 RPC·이상한 세그먼트는 막는다", async () => {
+    const req = new NextRequest("http://t/api/db/rest/v1/rpc/delete_org_data", { method: "POST", body: "{}" });
+    expect((await POST(req, ctx(["rest", "v1", "rpc", "delete_org_data"]))).status).toBe(403);
+    const bad = new NextRequest("http://t/api/db/rest/v1/x");
+    expect((await GET(bad, ctx(["rest", "v1", "..", "auth"]))).status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("pfam 외 스키마는 막는다", async () => {
     const req = new NextRequest("http://t/api/db/rest/v1/x", {
       method: "POST",

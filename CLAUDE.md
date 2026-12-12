@@ -192,7 +192,7 @@ Uploaded receipt/contract images are stored in Supabase Storage (`evidence` buck
 
 ### Auth Flow
 
-**앱 비밀번호 잠금(오너 1인 사용, Supabase Auth 미사용)**: `/login`에서 `APP_PASSWORD`와 비교(`POST /api/app-auth/login`) → `APP_SESSION_SECRET`으로 HMAC 서명한 httpOnly 쿠키(`pfam_session`, `lib/app-auth/token.ts`) → `src/middleware.ts`가 전체 경로를 보호(페이지는 /login 리다이렉트, API 401). 서버의 사용자 id 는 고정 오너 id `APP_OWNER_USER_ID`(기존 `user_organ.user_id` 그대로) — `getAppSessionUser()`(`lib/app-auth/server.ts`)가 `requireOrgMembership`/`requireUser`의 인증 단계. **브라우저 Supabase 클라이언트(`lib/supabase/client.ts`)는 같은 출처 프록시 `/api/db/rest/v1/*`로 나가고 서버가 service_role 로 전달**(rest/v1·pfam 스키마만 허용) — 브라우저에 키 없음, RLS 대신 앱 세션이 방어선. Select organization (multi-org via `user_organ`) → Zustand `auth` store persists `{ user, orgId, orgSecCd, orgName, orgType, acctName }` to localStorage.
+**앱 비밀번호 잠금(오너 1인 사용, Supabase Auth 미사용)**: `/login`에서 `APP_PASSWORD`와 비교(`POST /api/app-auth/login`) → `APP_SESSION_SECRET`으로 HMAC 서명한 httpOnly 쿠키(`pfam_session`, `lib/app-auth/token.ts`) → `src/middleware.ts`가 전체 경로를 보호(페이지는 /login 리다이렉트, API 401). 서명 키는 `APP_SESSION_SECRET`+`APP_PASSWORD`(비밀번호 교체 시 기존 세션 무효). 서버의 사용자 id 는 고정 오너 id `APP_OWNER_USER_ID`(기존 `user_organ.user_id` 그대로 — **그 auth 사용자를 지우면 `user_organ` CASCADE 로 소속 전부 소실**) — `getAppSessionUser()`(`lib/app-auth/server.ts`)가 `requireOrgMembership`/`requireUser`의 인증 단계. **브라우저 Supabase 클라이언트(`lib/supabase/client.ts`)는 같은 출처 프록시 `/api/db/rest/v1/*`로 나가고 서버가 service_role 로 전달**(rest/v1·pfam 스키마만, RPC 는 허용 목록 `finalize_settlement`만 — 브라우저에서 새 RPC 를 부르려면 `api/db/[...path]/route.ts` `ALLOWED_RPCS`에 추가) — 브라우저에 키 없음, RLS 대신 앱 세션이 방어선. Select organization (multi-org via `user_organ`) → Zustand `auth` store persists `{ user, orgId, orgSecCd, orgName, orgType, acctName }` to localStorage.
 
 ### Environment Variables
 
@@ -201,7 +201,7 @@ NEXT_PUBLIC_SUPABASE_URL        # Supabase project URL
 NEXT_PUBLIC_SUPABASE_ANON_KEY   # (브라우저 직접 조회 없음 — 남아 있는 참조용)
 SUPABASE_SERVICE_ROLE_KEY       # Server-only, bypasses RLS (required for API routes)
 EPOST_API_KEY                   # 우정사업본부 address search API
-APP_PASSWORD                    # 앱 잠금 비밀번호
+APP_PASSWORD                    # 앱 잠금 비밀번호(12자 이상)
 APP_SESSION_SECRET              # 세션 쿠키 서명 비밀(32자 이상)
 APP_OWNER_USER_ID               # 오너의 기존 Supabase 사용자 UUID(user_organ.user_id)
 ```
