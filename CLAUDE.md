@@ -210,7 +210,7 @@ APP_OWNER_USER_ID               # 오너의 기존 Supabase 사용자 UUID(user_
 
 ### Deployment
 
-Merging to `main` auto-deploys to **Vercel production** (`political-fund-accounting-managemen.vercel.app`). PR checks: Vercel preview build (gate), GitGuardian, CodeRabbit (advisory). There is a single Supabase project — no separate staging/test DB, so schema migrations touch production directly (design migrations to be additive/reversible).
+Merging to `main` auto-deploys to **Vercel production** (`political-fund-accounting-managemen.vercel.app`). PR checks include the Vercel preview build (gate) and GitGuardian. There is a single Supabase project — no separate staging/test DB, so schema migrations touch production directly (design migrations to be additive/reversible).
 
 ### Reference Documents
 
@@ -218,6 +218,14 @@ Merging to `main` auto-deploys to **Vercel production** (`political-fund-account
 - `FORM_TEMPLATES.md` — Form layout specifications
 - `RAG/` — 80+ markdown files extracted from election commission PDFs (선거비용보전안내서, 정치관계법 사례집, 회계관리 매뉴얼)
 - `docs/` — PDCA documentation (plan → design → analysis → report) per feature, archived under `docs/archive/YYYY-MM/` once complete
+
+## Code Review Rules
+
+- Confirm that the automatic Codex code and security reviews both completed for the full SHA of the latest PR commit. Use the automatic re-review after a push and avoid duplicate review requests.
+- The original worker verifies findings against the change, fixes confirmed issues, reruns the relevant local checks, and pushes the fixes. Confirm both Codex reviews again on the new commit and verify that no review findings or threads remain unresolved.
+- Record local commands and results against the tested SHA. For documentation-only changes, run the applicable documentation checks and record any application tests omitted. Report GitHub CI separately, including the Vercel preview build and GitGuardian, and call out missing, pending, or failed checks.
+- Review affected accounting changes for won totals, accounting-period boundaries, and supporting evidence. Check organization isolation and migration reversibility when the change touches data access or the schema.
+- Ask the owner for a merge decision once both reviews, thread resolution, local validation, and required PR checks are confirmed on the current head. The owner approves and performs the merge.
 
 ## Design System
 Always read DESIGN.md before making any visual or UI decisions.
